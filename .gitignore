@@ -1,0 +1,8 @@
+/cache/
+/out/
+/broadcast/
+/lib/
+/node_modules/
+/.env
+/.env.*
+!/.env.example
