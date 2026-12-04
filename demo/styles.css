@@ -28,6 +28,11 @@ h1 { font-size: clamp(2.6rem, 7vw, 5.1rem); letter-spacing: -.085em; line-height
 button { background: var(--blue); color: white; border: 0; border-radius: 7px; padding: 13px 18px; font: inherit; font-weight: 720; min-height: 44px; white-space: nowrap; cursor: pointer; }
 button:disabled { cursor: wait; opacity: .7; }
 button:focus-visible, a:focus-visible { outline: 3px solid #006894; outline-offset: 4px; }
+.secondary { background: transparent; color: var(--blue); border: 1px solid var(--blue); margin-top: 8px; }
+.scenarios { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.scenarios button { background: transparent; border: 1px solid var(--line); color: var(--blue); cursor: pointer; }
+.scenarios button[aria-pressed="true"] { background: var(--blue); color: white; border-color: var(--blue); }
+.identity-status { color: var(--muted); margin-top: 8px; overflow-wrap: anywhere; font-size: .85rem; }
 .status { padding: 10px 0; font-size: .85rem; font-weight: 680; color: var(--muted); }
 .status.error { color: var(--rust); }
 .summary { min-height: 208px; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); background: var(--blue); color: #fff; border-radius: 12px 12px 2px 2px; overflow: hidden; }

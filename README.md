@@ -54,13 +54,45 @@ SURPLUS_SPLIT_BPS=6000,1500,2500 bash script/verify-local.sh
 
 The Base Sepolia demo liquidated a seeded position, ran the selected route through Bloxchain, and donated 126.13 demo USDC to the v4 pool. The same account rejected Scout's unauthorized submission. [Governed account](https://sepolia.basescan.org/address/0x470982F9D4D767D156a865aeE57DADE430Dc6545) · [Accepted liquidation](https://sepolia.basescan.org/tx/0x774fc4466097400a3d5d19a803d59e8f5c2d05e73f9c919b4e18c2319408b746) · [Rejected submission](https://sepolia.basescan.org/tx/0x53877259ad4ddb1cd65ec6d45a66ab5dc89a271864f568e783404d9218dcaf13)
 
+The second Base Sepolia demo seeded a price skew. The selector added a 23.16 demo USDC arbitrage gain before the extra cost reserve and donated 141.37 demo USDC to LPs. The arbitrage leg and liquidation repaid the same draw. [Combined transaction](https://sepolia.basescan.org/tx/0xc6e9b203df6b7e6b7721e11e1335fe926eee501a4522591775cd35ea83f12045) · [Rejected submission](https://sepolia.basescan.org/tx/0x1b017241c96d9cd826c4bc38e374782dc9362d43c5e55b7b4df0e5bb0db65dc0)
+
+Run `npm run verify:receipt` to independently retrieve both transactions, verify that both actors submitted the same signed payload, and reconcile the on-chain donation with the recorded payout.
+
 The deployment harness supports Base Sepolia and Ethereum Sepolia. It uses the official Uniswap v4 PoolManager and Bloxchain catalog. It deploys a seeded lender and fixture tokens and prints hashes for the accepted and rejected transactions. Prepare the build with `forge build` before running it. Keep the owner-only test keys file outside this repository. The JSON file uses owner, setup, recovery, risk, executor, scout, lp, and treasury keys. Fund the owner on the target testnet, and use a fresh set for a fresh deployment.
 
 ```bash
 DEMO_NETWORK=base-sepolia FLASHSQUAD_TEST_KEY_FILE=/path/to/test-keys.json npm run demo:local
 ```
 
-ENS records use Ethereum Sepolia independently of the execution network. `node script/ens-agents.mjs` reads the three names. With test ETH, an approved public demo URL, `ENS_PUBLISH=1`, and the same keys file, the script can register the parent and publish wildcard agent records. Set `FLASHSQUAD_ENS_NAMESPACE=flashsquad.eth` during execution to verify that all three names resolve to the configured roles before sending transactions.
+The three `flashsquad.eth` agent records are live on Ethereum Sepolia. The names use wildcard resolution under the ENSv2 parent. [ENS registration](https://sepolia.etherscan.io/tx/0x5115d92fc8823438fff86b354fb7f7bfba2a3924e9984c12074c42151b3ed08c)
+
+```bash
+node script/ens-agents.mjs
+FLASHSQUAD_ENS_NAMESPACE=flashsquad.eth npm run verify:receipt
+FLASHSQUAD_ENS_NAMESPACE=flashsquad.eth npm run verify:receipt -- --combined
+```
+
+The verifier resolves each name and matches it to the actual Scout, Risk, or Executor address in the Base Sepolia transactions. The local desk can run the same live check. Opt-in registration uses test ETH, `ENS_PUBLISH=1`, the test keys file, and an approved HTTPS URL for the agent profiles.
+
+## Agent profiles
+
+### Scout
+
+**`scout.flashsquad.eth`**
+
+Simulates the collateral sale and any candidate arbitrage legs at the same block. Sends the best route that clears the configured net surplus floor for review.
+
+### Risk
+
+**`risk.flashsquad.eth`**
+
+Simulates the route again and signs the exact liquidation parameters and minimum surplus for the governed account.
+
+### Exec
+
+**`exec.flashsquad.eth`**
+
+Checks the signed parameters and submits the transaction. Bloxchain controls which account can submit and which executor contract it may call.
 
 ## Liquidation route decision
 

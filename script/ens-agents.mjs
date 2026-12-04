@@ -61,6 +61,7 @@ async function provision() {
     const hash = await wallet.writeContract(request);
     const receipt = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
     assert.equal(receipt.status, "success", `Failed ${functionName} (${hash})`);
+    console.error(`${functionName}: ${hash}`);
   }
   const encode = (functionName, args) => encodeFunctionData({ abi: resolverAbi, functionName, args });
   const record = (name, key, value) => encode("setText", [toHex(packetToBytes(name)), key, value]);
@@ -122,7 +123,15 @@ async function provision() {
     }
     await send(registrar, registrarAbi, "register", [...commitArgs.slice(0, -1), paymentToken, zeroHash]);
   }
-  const resolved = await resolveAgentDirectory(client, namespace);
+  let resolved = await resolveAgentDirectory(client, namespace);
+  const matches = () => values.every(({ role, address, context, web }) => {
+    const found = resolved[role];
+    return found.address?.toLowerCase() === address.toLowerCase() && found.context === context && found.web === web;
+  });
+  for (let attempt = 0; attempt < 5 && !matches(); attempt++) {
+    await delay(3_000);
+    resolved = await resolveAgentDirectory(client, namespace);
+  }
   for (const value of values) {
     const found = resolved[value.role];
     assert.equal(found.address?.toLowerCase(), value.address.toLowerCase());

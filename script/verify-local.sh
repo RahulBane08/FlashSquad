@@ -18,3 +18,4 @@ fi
 node script/local-demo.mjs
 DEMO_HOPS=4 node script/local-demo.mjs
 DEMO_STRATEGY=liquidation node script/local-demo.mjs
+DEMO_STRATEGY=liquidation DEMO_LIQUIDATION_SKEW=1 node script/local-demo.mjs

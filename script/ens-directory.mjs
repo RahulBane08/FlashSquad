@@ -7,12 +7,13 @@ export const agentRoles = Object.freeze({
 });
 
 export async function resolveAgentDirectory(client, namespace) {
+  const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
   return Object.fromEntries(await Promise.all(Object.keys(agentRoles).map(async (role) => {
     const name = normalize(`${role}.${namespace}`);
     const [address, context, web] = await Promise.all([
-      client.getEnsAddress({ name }),
-      client.getEnsText({ name, key: "agent-context" }),
-      client.getEnsText({ name, key: "agent-endpoint[web]" }),
+      client.getEnsAddress({ name, blockNumber }),
+      client.getEnsText({ name, key: "agent-context", blockNumber }),
+      client.getEnsText({ name, key: "agent-endpoint[web]", blockNumber }),
     ]);
     return [role, { name, address, context, web }];
   })));

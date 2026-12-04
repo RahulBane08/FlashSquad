@@ -5,7 +5,8 @@
   "scripts": {
     "demo:desk": "node script/demo-server.mjs",
     "demo:local": "node script/local-demo.mjs",
-    "preflight:sepolia": "node script/preflight.mjs"
+    "preflight:sepolia": "node script/preflight.mjs",
+    "verify:receipt": "node script/verify-receipt.mjs"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",

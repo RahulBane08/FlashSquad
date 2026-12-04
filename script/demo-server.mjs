@@ -17,6 +17,7 @@ const staticFiles = new Map([
   ["/styles.css", ["styles.css", "text/css; charset=utf-8"]],
   ["/app.mjs", ["app.mjs", "text/javascript; charset=utf-8"]],
   ["/receipt.json", ["receipt.json", "application/json; charset=utf-8"]],
+  ["/combined.json", ["combined.json", "application/json; charset=utf-8"]],
 ]);
 let scratch;
 let executing = false;
@@ -56,6 +57,20 @@ const server = createServer(async (request, response) => {
       respond(response, 200, await readFile(join(project, "demo", asset[0])), asset[1]);
     } catch {
       respond(response, 404, "Demo asset missing.");
+    }
+    return;
+  }
+  if (request.method === "GET" && path === "/api/agents") {
+    try {
+      const { stdout } = await run(process.execPath, ["script/verify-receipt.mjs"], {
+        cwd: project,
+        env: { PATH: process.env.PATH, FLASHSQUAD_ENS_NAMESPACE: "flashsquad.eth" },
+        timeout: 25_000,
+      });
+      respond(response, 200, stdout, "application/json; charset=utf-8");
+    } catch (error) {
+      console.error(error.stderr || error.message);
+      respond(response, 503, "Could not verify the public ENS records.");
     }
     return;
   }

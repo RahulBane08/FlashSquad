@@ -31,6 +31,7 @@ assert.ok(network === "local" || networkConfig, "Invalid demo network");
 const publicDemo = Boolean(networkConfig);
 const chain = networkConfig?.chain ?? foundry;
 const liquidationDemo = publicDemo || process.env.DEMO_STRATEGY === "liquidation";
+const skewLiquidation = liquidationDemo && process.env.DEMO_LIQUIDATION_SKEW === "1";
 const hopCount = Number(process.env.DEMO_HOPS ?? "2");
 assert.ok(hopCount === 2 || hopCount === 4, "DEMO_HOPS must be 2 or 4");
 const splitInput = process.env.SURPLUS_SPLIT_BPS ?? [
@@ -238,7 +239,7 @@ async function demo(client, url) {
   const liquidityArtifact = compiled("PoolModifyLiquidityTest");
   const liquidityRouter = await deploy(liquidityArtifact, [manager]);
   const swapArtifact = compiled("PoolSwapTest");
-  const swapRouter = liquidationDemo ? null : await deploy(swapArtifact, [manager]);
+  const swapRouter = liquidationDemo && !skewLiquidation ? null : await deploy(swapArtifact, [manager]);
   const recipients = {
     scout: keys.scout.address, risk: keys.risk.address, executor: keys.executor.address, treasury: keys.treasury.address,
   };
@@ -267,7 +268,7 @@ async function demo(client, url) {
   for (const token of tokens) {
     await send(owner, token, fixtureArtifact.abi, "approve", [liquidityRouter, parseEther("60000")]);
   }
-  if (swapRouter) await send(owner, weth, fixtureArtifact.abi, "approve", [swapRouter, skewAmount]);
+  if (swapRouter) await send(owner, skewLiquidation ? base : weth, fixtureArtifact.abi, "approve", [swapRouter, skewAmount]);
   for (const pool of pools) {
     await send(owner, liquidityRouter, liquidityArtifact.abi, "modifyLiquidity", [
       pool, { tickLower: -6000, tickUpper: 6000, liquidityDelta: parseEther("100000"), salt: toHex(0, { size: 32 }) }, "0x",
@@ -335,6 +336,13 @@ async function demo(client, url) {
     const seizedAssets = parseEther("1200");
     await send(owner, weth, fixtureArtifact.abi, "approve", [lender, seizedAssets]);
     await send(owner, lender, lenderArtifact.abi, "seed", [borrower, principal, seizedAssets]);
+    if (skewLiquidation) {
+      await send(owner, swapRouter, swapArtifact.abi, "swap", [
+        poolB, { zeroForOne: baseFirst, amountSpecified: -skewAmount,
+          sqrtPriceLimitX96: baseFirst ? q96 / 2n : 2n * q96 },
+        { takeClaims: false, settleUsingBurn: false }, "0x",
+      ]);
+    }
 
     const minimum = parseEther("10");
     const quoteLiquidation = (trade, blockNumber) => client.simulateContract({
@@ -363,7 +371,7 @@ async function demo(client, url) {
       return selectLiquidationRoute(results[0], results.slice(1), minimum);
     }
     const proposal = await compareOn(await client.getBlock());
-    assert.equal(proposal.mode, "LIQUIDATION_ALONE");
+    assert.equal(proposal.mode, skewLiquidation ? "LIQUIDATION_PLUS_ARB" : "LIQUIDATION_ALONE");
     const reviewed = await compareOn(await client.getBlock());
     assert.equal(reviewed.mode, proposal.mode);
     const trade = {
@@ -391,6 +399,7 @@ async function demo(client, url) {
     assert.equal(payout.principal, principal);
     assert.equal(payout.collateral, seizedAssets);
     assert.equal(payout.netSurplus, simulated.netSurplus);
+    if (skewLiquidation) assert.ok(payout.arbGain > parseEther("2"));
     assert.equal(payout.lpDonation, payout.netSurplus * BigInt(lpBps) / 10_000n);
     assert.equal(payout.eachAgent, payout.netSurplus * BigInt(agentsBps) / 30_000n);
     assert.equal(payout.lpDonation + 3n * payout.eachAgent + payout.treasuryPayout, payout.netSurplus);
@@ -411,7 +420,8 @@ async function demo(client, url) {
       environment: publicDemo ? (["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname) ? `${network}-fork` : network)
         : "local-anvil",
       chainId: chain.id, market: "seeded test fixture", agents: discovered,
-      strategy: reviewed.mode, simulatedCandidates: 3, governedAccount, executor, lender, manager, surplusSplit,
+      strategy: reviewed.mode, forcedPriceSkew: skewLiquidation, simulatedCandidates: 3,
+      governedAccount, executor, lender, manager, surplusSplit,
       allowed: receipt.transactionHash, blocked, payout,
     };
   }

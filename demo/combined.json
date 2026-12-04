@@ -1,0 +1,56 @@
+{
+  "name": "FlashSquad",
+  "environment": "base-sepolia",
+  "chainId": 84532,
+  "market": "seeded test fixture",
+  "agents": {
+    "scout": {
+      "name": "scout.flashsquad.eth",
+      "address": "0x54de96EE3dC169DFCe155181e42f5dAB6263aDF9",
+      "context": "Compares liquidation routes on the same starting state.",
+      "web": "https://github.com/RahulBane08/FlashSquad#scout"
+    },
+    "risk": {
+      "name": "risk.flashsquad.eth",
+      "address": "0x08Ff7D11DaA5306C28c3F7B4303f6cb7C767e437",
+      "context": "Reviews the selected route and signs its minimum surplus.",
+      "web": "https://github.com/RahulBane08/FlashSquad#risk"
+    },
+    "exec": {
+      "name": "exec.flashsquad.eth",
+      "address": "0xA1012423c5dEBdd635b4e348Cd4d5D89c53b053C",
+      "context": "Submits the signed liquidation through a governed account.",
+      "web": "https://github.com/RahulBane08/FlashSquad#exec"
+    }
+  },
+  "strategy": "LIQUIDATION_PLUS_ARB",
+  "forcedPriceSkew": true,
+  "simulatedCandidates": 3,
+  "governedAccount": "0x2907954f70CF931d6e46F2649efaA841ddE3e8Be",
+  "executor": "0xa3d6113f46598d8212715e07ccf0ab947ed9e2b0",
+  "lender": "0x5c517165514d79187a5afe4ed3088d540b1f40d9",
+  "manager": "0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408",
+  "surplusSplit": {
+    "lpBps": 7200,
+    "agentsBps": 1800,
+    "treasuryBps": 1000
+  },
+  "allowed": "0xc6e9b203df6b7e6b7721e11e1335fe926eee501a4522591775cd35ea83f12045",
+  "blocked": {
+    "hash": "0x1b017241c96d9cd826c4bc38e374782dc9362d43c5e55b7b4df0e5bb0db65dc0",
+    "reason": "NoPermission"
+  },
+  "payout": {
+    "borrower": "0xd3963cDc793740016C2dB4eEca4916f7AA215Ae6",
+    "principal": "1000000000000000000000",
+    "collateral": "1200000000000000000000",
+    "debt": "1000000000000000000000",
+    "sale": "1185184892400547829334",
+    "arbGain": "23156284460784418969",
+    "netSurplus": "196341176861332248303",
+    "lpDonation": "141365647340159218778",
+    "costReserve": "12000000000000000000",
+    "eachAgent": "11780470611679934898",
+    "treasuryPayout": "19634117686133224831"
+  }
+}
