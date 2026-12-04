@@ -32,3 +32,15 @@ SURPLUS_SPLIT_BPS=6000,1500,2500 bash script/verify-local.sh
 ```
 
 `script/preflight.mjs` is a separate read-only Sepolia probe. The local verifier does not invoke it.
+
+## Read-only profitability replay
+
+```bash
+node script/replay.mjs
+```
+
+The replay watches the real Ethereum v4 native ETH/USDC pools at 1 bp and 5 bp. It reconstructs block-close prices from swap logs, screens the marginal spread after pool fees, and requests size-aware historical quotes on only the candidates. It re-quotes the selected size and direction at the next block close. Inference cost is a configurable estimate. The replay makes zero inference calls.
+
+Use `REPLAY_END_BLOCK` and `REPLAY_BLOCKS` to pin a window. The default covers 64 recent blocks. A longer window may require an archive RPC via `ETHEREUM_REPLAY_RPC_URL`. Gas defaults to 765,000 units per successful trade and 150,000 units per failed submission in the stress case. Adjust these with `REPLAY_TRADE_GAS` and `REPLAY_FAILED_GAS`. The default 1 gwei priority fee and $0.005 per reviewed opportunity are assumptions, configurable via `REPLAY_PRIORITY_GWEI` and `REPLAY_INFERENCE_MICRO_USDC`.
+
+The result distinguishes conditional swap surplus, LP rebates, treasury receipts, consolidated desk net and stressed failed-submission gas. These are historical quotes on the observed chain path. They do not establish inclusion or capture, and executing trades would change subsequent pool state. Native ETH is used for the market study. The local executor uses the separate WETH fixture. The replay has no signer or transaction broadcast path.
