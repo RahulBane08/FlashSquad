@@ -12,7 +12,7 @@ import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {BalanceDelta, BalanceDeltaLibrary} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
-import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {FlashArbExecutor} from "../src/FlashArbExecutor.sol";
@@ -116,9 +116,11 @@ abstract contract FlashArbExecutorTest is Test {
         assertEq(base.balanceOf(address(tradeExecutor)), 0);
         assertEq(weth.balanceOf(address(tradeExecutor)), 0);
         vm.prank(GOVERNED);
-        tradeExecutor.executeBackrun(trade);
+        (uint256 quotedGross, uint256 quotedDonation) = tradeExecutor.executeBackrun(trade);
         assertApproxEqAbs(gross, 415.508791242 ether, 1e10);
         uint256 donation = gross * lpBps / 10_000;
+        assertEq(quotedGross, gross);
+        assertEq(quotedDonation, donation);
         uint256 remainder = gross - donation;
         uint256 each = gross * agentsBps / 30_000;
         assertEq(base.balanceOf(SCOUT), each);
@@ -145,7 +147,8 @@ abstract contract FlashArbExecutorTest is Test {
             base,
             weth,
             FlashArbExecutor.Recipients(SCOUT, RISK, EXEC, TREASURY),
-            FlashArbExecutor.SurplusSplit(lpBps, agentsBps, treasuryBps)
+            FlashArbExecutor.SurplusSplit(lpBps, agentsBps, treasuryBps),
+            new PoolKey[](0)
         );
     }
 
@@ -200,6 +203,61 @@ abstract contract FlashArbExecutorTest is Test {
         vm.expectPartialRevert(FlashArbExecutor.PartialFill.selector);
         vm.prank(GOVERNED);
         tradeExecutor.executeBackrun(trade);
+    }
+
+    function test_ExecuteRouteSettlesTheTwoPoolFixture() public {
+        FlashArbExecutor.RouteTrade memory route = _twoHopRoute();
+        vm.prank(GOVERNED);
+        (uint256 gross, uint256 donation) = tradeExecutor.executeRoute(route);
+        assertApproxEqAbs(gross, 415.508791242 ether, 1e10);
+        assertEq(donation, gross * 4 / 10);
+        assertEq(manager.getNonzeroDeltaCount(), 0);
+    }
+
+    function test_ExecuteRouteRejectsDirectCall() public {
+        FlashArbExecutor.RouteTrade memory route = _twoHopRoute();
+        vm.expectRevert(abi.encodeWithSelector(FlashArbExecutor.UnauthorizedCaller.selector, address(this)));
+        tradeExecutor.executeRoute(route);
+    }
+
+    function test_ExecuteRouteRejectsExpiredTrade() public {
+        FlashArbExecutor.RouteTrade memory route = _twoHopRoute();
+        vm.warp(route.deadline + 1);
+        vm.expectRevert(abi.encodeWithSelector(FlashArbExecutor.TradeExpired.selector, route.deadline));
+        vm.prank(GOVERNED);
+        tradeExecutor.executeRoute(route);
+    }
+
+    function test_ExecuteRouteRejectsAnUnsupportedPool() public {
+        FlashArbExecutor.RouteTrade memory route = _twoHopRoute();
+        PoolId unsupported = PoolId.wrap(bytes32(uint256(1)));
+        route.hops[1].pool = unsupported;
+        vm.expectRevert(abi.encodeWithSelector(FlashArbExecutor.UnsupportedPool.selector, unsupported));
+        vm.prank(GOVERNED);
+        tradeExecutor.executeRoute(route);
+    }
+
+    function test_ExecuteRouteRejectsMoreThanEightHops() public {
+        FlashArbExecutor.RouteTrade memory route = _twoHopRoute();
+        route.hops = new FlashArbExecutor.Hop[](9);
+        vm.expectRevert(abi.encodeWithSelector(FlashArbExecutor.InvalidHopCount.selector, 9));
+        vm.prank(GOVERNED);
+        tradeExecutor.executeRoute(route);
+    }
+
+    function test_ExecuteRouteRejectsRepeatedPool() public {
+        FlashArbExecutor.RouteTrade memory route = _twoHopRoute();
+        route.hops[1].pool = route.hops[0].pool;
+        vm.expectRevert(abi.encodeWithSelector(FlashArbExecutor.InvalidRoute.selector, 2));
+        vm.prank(GOVERNED);
+        tradeExecutor.executeRoute(route);
+    }
+
+    function _twoHopRoute() private view returns (FlashArbExecutor.RouteTrade memory route) {
+        FlashArbExecutor.Hop[] memory hops = new FlashArbExecutor.Hop[](2);
+        hops[0] = FlashArbExecutor.Hop(poolA.toId(), trade.poolALimit);
+        hops[1] = FlashArbExecutor.Hop(poolB.toId(), trade.poolBLimit);
+        route = FlashArbExecutor.RouteTrade(trade.input, hops, trade.minAfterDonation, trade.deadline);
     }
 
     function _poolABaseGrowth() private view returns (uint256) {

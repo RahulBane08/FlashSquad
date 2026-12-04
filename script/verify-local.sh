@@ -10,5 +10,11 @@ ln -s "$project/lib" "$scratch/lib"
 ln -s "$project/node_modules" "$scratch/node_modules"
 
 cd "$scratch"
-forge test --offline -vv
+node --test test/*.test.mjs
+forge test --offline -vv --no-match-contract LiquidationDecisionForkTest
+if [[ -n "${BASE_FORK_RPC:-}" ]]; then
+  forge test --offline -vv --json --match-contract '^LiquidationDecisionForkTest$' | node script/liquidation-decision.mjs
+fi
 node script/local-demo.mjs
+DEMO_HOPS=4 node script/local-demo.mjs
+DEMO_STRATEGY=liquidation node script/local-demo.mjs

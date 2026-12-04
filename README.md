@@ -1,8 +1,10 @@
-# Local governed rebalancer
+# FlashSquad
 
-Working title **0xZeroCap**. Set `DEMO_NAME` to preview a different title. The title is a display label and does not trigger an ENS lookup or registration.
+FlashSquad is a governed liquidation desk that borrows from Uniswap v4 and shares liquidation surplus with LPs. Scout compares a collateral sale alone with a sale followed by arbitrage. Risk rechecks the result and signs the minimum surplus and exact route. Executor submits the signed call through Bloxchain. One transaction liquidates, settles the original draw, and distributes the surplus.
 
-The local harness starts a disposable Anvil chain on a random loopback port, deploys the official Bloxchain v2 artifacts and a real Uniswap v4 PoolManager, seeds two fixture pools, and creates a controlled imbalance. It submits a trade through a governed account with distinct Risk and Executor keys. It also mines and validates separate refusals for an unauthorized submitter and an invalid Risk signature. The demonstration wallets are generated per run and funded entirely through Anvil.
+Set `DEMO_NAME` to change the display title independently of ENS.
+
+The liquidation demo runs on a disposable Anvil chain with Uniswap v4 core, Bloxchain v2, a seeded lending position, and fixture tokens. It compares three routes, verifies a rejected Scout transaction, then executes the approved liquidation and reconciles the LP, agent and treasury payments. The [liquidation executor](src/FlashLiquidationExecutor.sol) uses the Morpho Blue liquidation interface. A separate historical Base fork verifies actual Morpho settlement and compares arbitrage routes. Both demos identify their simulation environment in the output.
 
 ## Run the local fixture
 
@@ -10,7 +12,20 @@ The local harness starts a disposable Anvil chain on a random loopback port, dep
 bash script/verify-local.sh
 ```
 
-This builds and runs from a scratch copy. It requires Foundry, Solidity 0.8.26 and Node.js 22. Provisioned local dependencies sit under ignored `lib/` and `node_modules/`. JavaScript package versions are locked in `package-lock.json`. The Solidity snapshots use these upstream revisions:
+This builds in a scratch copy and runs the liquidation demo and the two original arbitrage fixtures. It requires Foundry, Solidity 0.8.26 and Node.js 22. From a clean clone, install the pinned dependencies:
+
+```bash
+npm ci
+mkdir -p lib
+git clone https://github.com/Uniswap/v4-core.git lib/v4-core
+git -C lib/v4-core checkout --detach 59d3ecf53afa9264a16bba0e38f4c5d2231f80bc
+git -C lib/v4-core submodule update --init lib/forge-std lib/solmate
+git clone https://github.com/OpenZeppelin/openzeppelin-contracts.git lib/openzeppelin-contracts
+git -C lib/openzeppelin-contracts checkout --detach 5fd1781b1454fd1ef8e722282f86f9293cacf256
+forge build
+```
+
+The Solidity snapshots use these upstream revisions:
 
 | Dependency | Revision |
 |---|---|
@@ -19,13 +34,13 @@ This builds and runs from a scratch copy. It requires Foundry, Solidity 0.8.26 a
 | solmate, nested in v4-core | `4b47a19038b798b4a33d9749d25e570443520647` |
 | OpenZeppelin Contracts | `5fd1781b1454fd1ef8e722282f86f9293cacf256` |
 
-The harness prints the payout table, governed account address and transaction hashes. Those hashes refer to the disposable local chain. The harness uses a fixed Scout candidate and a deterministic simulation for Risk. Live inference, ENS configuration, and hosting are a later milestone.
+Scout simulates three trade sizes against a single block. It finds no eligible trade on balanced pools and picks the largest post-donation surplus after the simulated skew. Risk re-simulates the chosen trade with a minimum surplus and signs the reviewed calldata. Executor checks those bytes in the signed request before submitting. The harness prints the reviewed surplus, signed digest, settled payouts, and transaction hashes from the disposable chain. It uses zero model calls. Live inference, ENS discovery, and hosting are later milestones.
 
 ## Per-strategy payout
 
 Each executor deployment locks its LP, combined agent, and treasury shares in basis points. They must sum to 10,000 and leave a positive share on each side of the LP donation. Agents share their allocation equally. Treasury receives the amount left after rounding. The configured shares are readable through `surplusSplit()`.
 
-The default is 40% LPs, 18% agents, and 42% treasury. To run the same fixture with a 60% LP, 15% agents, and 25% treasury policy:
+The default is 72% LPs, 18% agents, and 10% treasury. To run the same fixture with a 60% LP, 15% agents, and 25% treasury policy:
 
 ```bash
 SURPLUS_SPLIT_BPS=6000,1500,2500 bash script/verify-local.sh
@@ -33,14 +48,61 @@ SURPLUS_SPLIT_BPS=6000,1500,2500 bash script/verify-local.sh
 
 `script/preflight.mjs` is a separate read-only Sepolia probe. The local verifier does not invoke it.
 
+## Liquidation route decision
+
+To include the historical Base fork and its route decision in local verification:
+
+```bash
+BASE_FORK_RPC=https://base-rpc.publicnode.com bash script/verify-local.sh
+```
+
+The replay passes one liquidation-only result and 28 liquidation-plus-arbitrage results to the same selector. It compares proceeds after repayment and modeled execution costs, keeps the liquidation-only route on a tie, and skips opportunities below the minimum. The historical case uses the oracle response observed in the auction transaction and an estimated cost reserve. The command prints the decision and minimum proceeds in USDC micros. It uses local chain execution and read-only archive RPC calls.
+
 ## Read-only profitability replay
 
 ```bash
 node script/replay.mjs
 ```
 
-The replay watches the real Ethereum v4 native ETH/USDC pools at 1 bp and 5 bp. It reconstructs block-close prices from swap logs, screens the marginal spread after pool fees, and requests size-aware historical quotes on only the candidates. It re-quotes the selected size and direction at the next block close. Inference cost is a configurable estimate. The replay makes zero inference calls.
+The replay watches the real Ethereum v4 native ETH/USDC pools at 1 bp and 5 bp. It reconstructs block-close prices from swap logs, screens the marginal spread after pool fees, and quotes each candidate round trip in one call to the v4 Quoter. It reads a block’s gas costs only when a gross-positive quote exists and re-quotes the selected size and direction at the next block close. Inference cost is a configurable estimate. The replay makes zero inference calls.
 
-Use `REPLAY_END_BLOCK` and `REPLAY_BLOCKS` to pin a window. The default covers 64 recent blocks. A longer window may require an archive RPC via `ETHEREUM_REPLAY_RPC_URL`. Gas defaults to 765,000 units per successful trade and 150,000 units per failed submission in the stress case. Adjust these with `REPLAY_TRADE_GAS` and `REPLAY_FAILED_GAS`. The default 1 gwei priority fee and $0.005 per reviewed opportunity are assumptions, configurable via `REPLAY_PRIORITY_GWEI` and `REPLAY_INFERENCE_MICRO_USDC`.
+Set `REPLAY_EXTRA_POOLS` to a JSON array of up to ten hookless Ethereum v4 pool keys, each with `currency0`, `currency1`, `fee`, and `tickSpacing`. Use address order for the currencies and the zero address for native ETH. The replay searches USDC cycles with two to `REPLAY_MAX_HOPS` swaps (default four, maximum eight). Each route includes the 1 bp ETH/USDC rebate pool, with distinct pools and intermediate currencies. The replay considers up to 12 fee-filtered routes per changed block. Beyond two hops, the cost model adds `REPLAY_EXTRA_HOP_GAS` per hop (default 150,000 gas). This is a model assumption. The local settlement fixtures use ERC-20s and require a deployment-approved pool registry.
+
+Use `REPLAY_END_BLOCK` and `REPLAY_BLOCKS` to pin a window. The default covers 64 recent blocks and the maximum is 10,000. A longer window may require an archive RPC via `ETHEREUM_REPLAY_RPC_URL`. Gas defaults to 950,000 units for a successful two-hop trade and 150,000 units per failed submission in the stress case. Adjust these with `REPLAY_TRADE_GAS` and `REPLAY_FAILED_GAS`. The default 1 gwei priority fee and $0.005 per reviewed opportunity are assumptions, configurable via `REPLAY_PRIORITY_GWEI` and `REPLAY_INFERENCE_MICRO_USDC`.
 
 The result distinguishes conditional swap surplus, LP rebates, treasury receipts, consolidated desk net and stressed failed-submission gas. These are historical quotes on the observed chain path. They do not establish inclusion or capture, and executing trades would change subsequent pool state. Native ETH is used for the market study. The local executor uses the separate WETH fixture. The replay has no signer or transaction broadcast path.
+
+### Base mainnet
+
+```bash
+REPLAY_CHAIN=base REPLAY_END_BLOCK=65911621 REPLAY_BLOCKS=4096 node script/replay.mjs
+```
+
+The Base baseline watches three hookless native ETH/USDC v4 pools at 5, 30 and 1 bp. The 5 bp pool receives the modeled rebate. Set `BASE_REPLAY_RPC_URL` to use a different provider. The replay re-quotes at the first reported block timestamp at least `REPLAY_DELAY_SECONDS` later, with an eight-second scenario as the default. The report distinguishes watched blocks with a single-swap price move of at least `REPLAY_VOLATILE_BPS` (default 80) from other watched blocks. Ethereum retains its existing next-block model.
+
+Base fees use the historical block base fee, `REPLAY_PRIORITY_WEI` (default 1,000,000 wei), and oracle calls for the L1 data fee upper bound and operator fee. The unsigned transaction size is modeled as `REPLAY_BASE_TX_BYTES` (default 1,920 bytes) plus 128 bytes per additional hop. The local Bloxchain fixtures measured 1,876 and 2,132 unsigned bytes for two and four hops. The eight-second delay and configured gas units remain scenario inputs.
+
+Set `REPLAY_LP_POLICY=gas-first` to compare a rebate calculated on gross surplus above the estimated successful transaction fee. This changes the replay only. Keep ordinary and volatile cohorts visible when comparing results. At the observed Base block cadence, the block limit supports short samples. Full-day evaluation requires a wider or resumable replay and suitable archive access.
+
+## Base bot benchmark
+
+```sh
+node script/base-cohort.mjs
+node script/base-cohort.mjs --latency-study
+```
+
+This read-only experiment verifies a repeated Aero Slipstream and ElfomoFi cycle from transaction receipts. It freezes the lower median input size, then quotes that size in a later block window at the first snapshot and again eight seconds later. A proposal survives only when both quotes clear the cost screen.
+
+The latency study checks 30 fixed starting snapshots across three later windows. It re-quotes passing proposals at the first reported block timestamps at least one, two, and eight seconds later. The previously observed positive control is reported separately from those windows.
+
+The JSON uses integer wei and applies the highest observed discovery-trade network fee as a proxy. Set `COHORT_LP_BPS` for the modeled gas-first LP rebate (default 4,000) and `COHORT_INFERENCE_WEI` for inference per proposal (default zero). `BASE_REPLAY_RPC_URL` overrides the public RPC. Quotes are independent historical reads. Actual inclusion, governed execution fees and agent operating costs require further measurement.
+
+## Historical liquidation benchmark
+
+```sh
+node script/liquidation-benchmark.mjs
+```
+
+The benchmark reconciles one Base Morpho liquidation and its observed Bebop market-maker fill, then quotes the same collateral amount against selected Uniswap v3, Aero, and Uniswap v4 routes at the preceding block close. `BASE_REPLAY_RPC_URL` can point to an alternate Base archive provider. The observed ETH proceeds are valued in USDC at the liquidation block close. Alternative exits use the observed network fee as a proxy. For v4, the modeled payout covers debt, network fees, and 0.005 USDC of inference before splitting the surplus. The default is 72% LPs, 18% agents, and 10% treasury. `LIQUIDATION_LP_BPS` and `LIQUIDATION_AGENTS_BPS` override the first two shares, with treasury receiving the remainder. USDC values are in six-decimal token units. Returned amounts describe historical quote outputs. The benchmark does not recreate precise pre-transaction state, project actual LP mark-to-market returns, or send any transaction.
+
+For an exact pre-transaction replay of a separate cbBTC liquidation with a public-pool exit, set `BASE_FORK_RPC` to a Base archive endpoint and run `forge test --offline --match-contract PublicExitForkTest -vv`. The opt-in Foundry fixture replays the historical state locally, then settles through Morpho and v4 and verifies the rebate and repayment. Its affordability floor is a fixture input. Gas reported by the fixture measures the ungoverned execution call. The default test run needs no archive RPC.

@@ -36,7 +36,7 @@ async function main() {
     const runtime = await rpc("eth_getCode", [address, block]);
     return [name, { address, bytes: (runtime.length - 2) / 2 }];
   }));
-  const registeredLabel = process.env.ENS_LABEL ?? "0xzerocap";
+  const registeredLabel = process.env.ENS_LABEL ?? "flashsquad";
   if (!/^[a-z0-9-]{3,63}$/.test(registeredLabel)) throw new Error("Invalid ENS label");
   const callData = execFileSync("cast", ["calldata", "isAvailable(string)", registeredLabel], {
     encoding: "utf8",
