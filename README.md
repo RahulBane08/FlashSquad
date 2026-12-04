@@ -8,7 +8,7 @@ The liquidation demo runs on a disposable Anvil chain with Uniswap v4 core, Blox
 
 ## Run the local fixture
 
-For the browser demo, run `npm run demo:desk` and open `http://127.0.0.1:4318`. The desk shows a recorded receipt and can verify a fresh liquidation on a disposable local chain.
+For the browser demo, run `npm run demo:desk` and open `http://127.0.0.1:4318`. Select either recorded route, then click **Run local demo** to verify that scenario on a disposable local chain.
 
 ```bash
 bash script/verify-local.sh
@@ -36,7 +36,22 @@ The Solidity snapshots use these upstream revisions:
 | solmate, nested in v4-core | `4b47a19038b798b4a33d9749d25e570443520647` |
 | OpenZeppelin Contracts | `5fd1781b1454fd1ef8e722282f86f9293cacf256` |
 
-Scout simulates three trade sizes against a single block. It finds no eligible trade on balanced pools and picks the largest post-donation surplus after the simulated skew. Risk re-simulates the chosen trade with a minimum surplus and signs the reviewed calldata. Executor checks those bytes in the signed request before submitting. The harness prints the reviewed surplus, signed digest, settled payouts, and transaction hashes from the disposable chain. It uses zero model calls. Live inference, ENS discovery, and hosting are later milestones.
+Scout simulates three trade sizes against a single block. It finds no eligible trade on balanced pools and picks the largest post-donation surplus after the simulated skew. Risk re-simulates the chosen trade with a minimum surplus and signs the reviewed calldata. Executor checks those bytes in the signed request before submitting. The harness prints the reviewed surplus, signed digest, settled payouts, and transaction hashes from the disposable chain. Settlement and signing run without model calls. Live ENS verification is part of the public demo.
+
+## Optional Risk explanations
+
+The local desk can explain either demo route after settlement. Run it without credentials for a deterministic explanation. With a supported model connected, click **Explain route** for a labeled AI explanation. The desk sends a short description of the fixture outcome, with a cap of 100 output tokens and one attempt per scenario per desk process. The route and payout shown in the desk come from the receipt. The desk displays measured token usage when the provider reports it.
+
+- **Local inference.** Start a [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) with a local GGUF model, for example [Qwen2.5 0.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF), then enable it in the desk.
+
+  ```bash
+  export FLASHSQUAD_LOCAL_AI_TOKEN="$(openssl rand -hex 32)"
+  LLAMA_API_KEY="$FLASHSQUAD_LOCAL_AI_TOKEN" llama-server --model /path/to/model.gguf \
+    --alias flashsquad-risk --host 127.0.0.1 --port 18081 --ctx-size 1024 &
+  FLASHSQUAD_LOCAL_AI=1 npm run demo:desk
+  ```
+
+- **Cloudflare Workers AI.** Export `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in your shell, then run `npm run demo:desk`. FlashSquad uses Llama 3.3 70B FP8 Fast. The free allowance is 10,000 Neurons per day and resets at midnight UTC. [REST API](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) · [Pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
 
 ## Per-strategy payout
 

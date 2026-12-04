@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { createRiskExplainer } from "./risk-explanation.mjs";
 
 const run = promisify(execFile);
+const explain = createRiskExplainer();
 const project = fileURLToPath(new URL("../", import.meta.url));
 const port = Number(process.env.FLASHSQUAD_DEMO_PORT ?? "4318");
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new RangeError("Invalid demo port");
@@ -50,7 +52,7 @@ const server = createServer(async (request, response) => {
     respond(response, 403, "Use the advertised local address.");
     return;
   }
-  const path = new URL(request.url, origin).pathname;
+  const { pathname: path, searchParams } = new URL(request.url, origin);
   const asset = staticFiles.get(path);
   if (request.method === "GET" && asset) {
     try {
@@ -74,12 +76,22 @@ const server = createServer(async (request, response) => {
     }
     return;
   }
-  if (request.method !== "POST" || path !== "/api/demo") {
+  if (request.method !== "POST" || !["/api/demo", "/api/explain"].includes(path)) {
     respond(response, 404, "Not found.");
     return;
   }
   if (request.headers.origin && request.headers.origin !== origin) {
     respond(response, 403, "Run requests must come from the local demo.");
+    return;
+  }
+  const scenario = searchParams.get("scenario") ?? "alone";
+  if (!["alone", "combined"].includes(scenario)) {
+    respond(response, 404, "Unknown demo scenario.");
+    return;
+  }
+  if (path === "/api/explain") {
+    const explanation = await explain(scenario);
+    respond(response, 200, JSON.stringify(explanation), "application/json; charset=utf-8");
     return;
   }
   if (executing) {
@@ -91,11 +103,15 @@ const server = createServer(async (request, response) => {
     scratch ??= await prepare();
     const { stdout } = await run(process.execPath, ["script/local-demo.mjs"], {
       cwd: scratch,
-      env: { PATH: process.env.PATH, TMPDIR: tmpdir(), DEMO_NETWORK: "local", DEMO_STRATEGY: "liquidation" },
+      env: {
+        PATH: process.env.PATH, TMPDIR: tmpdir(), DEMO_NETWORK: "local", DEMO_STRATEGY: "liquidation",
+        DEMO_LIQUIDATION_SKEW: scenario === "combined" ? "1" : "0",
+      },
       timeout: 90_000,
     });
     const result = JSON.parse(stdout);
-    if (result.environment !== "local-anvil" || !result.allowed || !result.blocked?.hash) {
+    const strategy = scenario === "combined" ? "LIQUIDATION_PLUS_ARB" : "LIQUIDATION_ALONE";
+    if (result.strategy !== strategy || result.environment !== "local-anvil" || !result.allowed || !result.blocked?.hash) {
       throw new Error("Local chain receipt is incomplete");
     }
     respond(response, 200, JSON.stringify(result), "application/json; charset=utf-8");

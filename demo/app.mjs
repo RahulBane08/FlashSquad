@@ -25,6 +25,7 @@ const receipt = (id, value, environment) => {
   link.textContent = value;
   target.replaceChildren(link);
 };
+let explanationScenario;
 function display(data, recorded) {
   const p = data.payout;
   const split = data.surplusSplit;
@@ -48,9 +49,13 @@ function display(data, recorded) {
   receipt("blocked", data.blocked.hash, data.environment);
   byId("arb-row").hidden = BigInt(p.arbGain) === 0n;
   for (const panel of ["summary", "detail", "receipts"]) byId(panel).hidden = false;
+  explanationScenario = data.strategy === "LIQUIDATION_PLUS_ARB" ? "combined" : "alone";
+  byId("explain-risk").hidden = !isLocal;
+  byId("risk-explanation").textContent = "";
   status(`${recorded ? "Recorded" : "Verified"} ${network} run on a seeded test market. Amounts use fixture tokens.${data.forcedPriceSkew ? " We skewed the second pool for this run." : ""}`);
 }
 
+const isLocal = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 const api = new URL("/api/demo", location.href);
 try {
   const recent = await fetch("./receipt.json");
@@ -75,21 +80,48 @@ try {
   status("No recorded demo receipt is available.", true);
 }
 
-if (["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
+if (isLocal) {
   const button = byId("run");
   button.hidden = false;
   button.addEventListener("click", async () => {
+    const scenario = explanationScenario ?? "alone";
+    const scenarioButtons = ["alone-case", "combined-case"].map(byId);
+    const explainButton = byId("explain-risk");
     button.disabled = true;
+    for (const item of scenarioButtons) item.disabled = true;
+    explainButton.hidden = true;
     status("Starting a local chain and checking settlement…");
     try {
+      api.searchParams.set("scenario", scenario);
       const response = await fetch(api, { method: "POST" });
       if (!response.ok) throw new Error("The local run did not complete. Check the server output.");
       display(await response.json(), false);
-      for (const id of ["alone-case", "combined-case"]) byId(id).setAttribute("aria-pressed", "false");
+      for (const item of scenarioButtons) item.setAttribute("aria-pressed", "false");
     } catch (error) {
       status(error.message, true);
     } finally {
       button.disabled = false;
+      for (const item of scenarioButtons) item.disabled = false;
+      explainButton.hidden = !explanationScenario;
+    }
+  });
+  const explain = byId("explain-risk");
+  explain.addEventListener("click", async () => {
+    const scenario = explanationScenario;
+    const output = byId("risk-explanation");
+    explain.disabled = true;
+    output.textContent = "Preparing a route explanation…";
+    try {
+      const response = await fetch(`/api/explain?scenario=${scenario}`, { method: "POST" });
+      if (!response.ok) throw new Error("Route explanation is unavailable.");
+      const { summary, source, usage } = await response.json();
+      const label = { rules: "Recorded decision", "local-ai": "Local AI", "workers-ai": "Workers AI" }[source];
+      const tokens = usage ? ` (${usage.inputTokens} input / ${usage.outputTokens} output tokens)` : "";
+      if (scenario === explanationScenario) output.textContent = `${label} · ${summary}${tokens}`;
+    } catch (error) {
+      if (scenario === explanationScenario) output.textContent = error.message;
+    } finally {
+      explain.disabled = false;
     }
   });
   const verify = byId("verify-ens");
