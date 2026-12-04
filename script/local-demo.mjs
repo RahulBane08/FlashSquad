@@ -18,6 +18,14 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
 
 const productName = process.env.DEMO_NAME ?? "0xZeroCap";
+const splitInput = process.env.SURPLUS_SPLIT_BPS ?? "4000,1800,4200";
+const splitValues = splitInput.split(",");
+assert.equal(splitValues.length, 3, "Use LP, agents, treasury basis points");
+assert.ok(splitValues.every((value) => /^[0-9]{1,5}$/.test(value)), "Enter three whole basis-point values");
+const [lpBps, agentsBps, treasuryBps] = splitValues.map(Number);
+assert.ok(lpBps > 0 && lpBps < 10_000 && lpBps + agentsBps + treasuryBps === 10_000,
+  "The split must total 10,000 bps and reserve a share for LPs and the remaining recipients");
+const surplusSplit = { lpBps, agentsBps, treasuryBps };
 const q96 = 1n << 96n;
 const input = parseEther("4000");
 const tradeSignature = "executeBackrun((uint256,uint160,uint160,uint256,uint256))";
@@ -143,7 +151,11 @@ async function demo(client, url) {
   const executor = await deploy(executorArtifact, [
     manager, governedAccount, base, weth,
     { scout: keys.scout.address, risk: keys.risk.address, executor: keys.executor.address, treasury: keys.treasury.address },
+    surplusSplit,
   ]);
+  assert.deepEqual(await client.readContract({
+    address: executor, abi: executorArtifact.abi, functionName: "surplusSplit",
+  }), [lpBps, agentsBps, treasuryBps]);
   const [poolA, poolB] = await client.readContract({ address: executor, abi: executorArtifact.abi, functionName: "poolKeys" });
   const baseFirst = poolA.currency0.toLowerCase() === base.toLowerCase();
   for (const pool of [poolA, poolB]) {
@@ -261,7 +273,11 @@ async function demo(client, url) {
     logs: completed.logs.filter((log) => log.address.toLowerCase() === executor.toLowerCase()), eventName: "BackrunSettled" });
   assert.equal(settles.length, 1);
   const payout = settles[0].args;
-  assert.equal(payout.lpDonation, payout.grossSurplus * 4n / 10n);
+  assert.equal(payout.lpDonation, payout.grossSurplus * BigInt(lpBps) / 10_000n);
+  const eachAgent = payout.grossSurplus * BigInt(agentsBps) / 30_000n;
+  assert.equal(payout.scoutPayout, eachAgent);
+  assert.equal(payout.riskPayout, eachAgent);
+  assert.equal(payout.executorPayout, eachAgent);
   assert.equal(payout.lpDonation + payout.scoutPayout + payout.riskPayout + payout.executorPayout + payout.treasuryPayout,
     payout.grossSurplus);
   for (const [agent, field] of [["scout", "scoutPayout"], ["risk", "riskPayout"], ["executor", "executorPayout"], ["treasury", "treasuryPayout"]]) {
@@ -283,7 +299,7 @@ async function demo(client, url) {
   return {
     name: productName, environment: "local-anvil", chainId: foundry.id,
     ensRegistered: false, inference: "local simulation only",
-    governedAccount, executor, manager,
+    governedAccount, executor, manager, surplusSplit,
     allowed: completed.transactionHash, tradeGasUsed: completed.gasUsed,
     denied: { wrongSubmitter, wrongRiskSignature }, payout,
   };

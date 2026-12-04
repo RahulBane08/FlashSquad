@@ -25,14 +25,18 @@ contract FlashArbExecutor is IUnlockCallback {
 
     uint256 public constant MAX_INPUT = 4_000 ether;
     uint256 private constant BPS = 10_000;
-    uint256 private constant LP_BPS = 4_000;
-    uint256 private constant AGENT_BPS_OF_REMAINDER = 1_000;
 
     struct Recipients {
         address scout;
         address risk;
         address executor;
         address treasury;
+    }
+
+    struct SurplusSplit {
+        uint16 lpBps;
+        uint16 agentsBps;
+        uint16 treasuryBps;
     }
 
     struct Trade {
@@ -44,6 +48,7 @@ contract FlashArbExecutor is IUnlockCallback {
     }
 
     error InvalidConfiguration();
+    error InvalidSurplusSplit();
     error UnauthorizedCaller(address caller);
     error InvalidInput(uint256 input);
     error InvalidMinimum();
@@ -72,13 +77,15 @@ contract FlashArbExecutor is IUnlockCallback {
     Currency public immutable intermediate;
     bool public immutable baseIsCurrency0;
     Recipients public recipients;
+    SurplusSplit public surplusSplit;
 
     constructor(
         IPoolManager poolManager,
         address account,
         IERC20 demoUsdc,
         IERC20 demoWeth,
-        Recipients memory payout
+        Recipients memory payout,
+        SurplusSplit memory split
     ) {
         if (
             address(poolManager).code.length == 0 || account == address(0)
@@ -86,6 +93,10 @@ contract FlashArbExecutor is IUnlockCallback {
                 || demoUsdc == demoWeth || payout.scout == address(0) || payout.risk == address(0)
                 || payout.executor == address(0) || payout.treasury == address(0)
         ) revert InvalidConfiguration();
+        if (
+            split.lpBps == 0 || split.lpBps >= BPS
+                || uint256(split.lpBps) + split.agentsBps + split.treasuryBps != BPS
+        ) revert InvalidSurplusSplit();
 
         manager = poolManager;
         governedAccount = account;
@@ -93,6 +104,7 @@ contract FlashArbExecutor is IUnlockCallback {
         intermediate = Currency.wrap(address(demoWeth));
         baseIsCurrency0 = address(demoUsdc) < address(demoWeth);
         recipients = payout;
+        surplusSplit = split;
     }
 
     function poolKeys() public view returns (PoolKey memory poolA, PoolKey memory poolB) {
@@ -112,14 +124,15 @@ contract FlashArbExecutor is IUnlockCallback {
         uint256 balanceBefore = baseToken.balanceOf(address(this));
         (uint256 gross, uint256 donation) = abi.decode(manager.unlock(abi.encode(trade)), (uint256, uint256));
         uint256 remainder = gross - donation;
-        uint256 each = remainder * AGENT_BPS_OF_REMAINDER / BPS;
+        uint256 each = gross * surplusSplit.agentsBps / (3 * BPS);
+        // Treasury receives its share plus the rounding dust from the four other payouts.
         uint256 treasuryPayout = remainder - 3 * each;
         if (each > 0) {
             baseToken.safeTransfer(recipients.scout, each);
             baseToken.safeTransfer(recipients.risk, each);
             baseToken.safeTransfer(recipients.executor, each);
         }
-        baseToken.safeTransfer(recipients.treasury, treasuryPayout);
+        if (treasuryPayout > 0) baseToken.safeTransfer(recipients.treasury, treasuryPayout);
         uint256 balanceAfter = baseToken.balanceOf(address(this));
         if (balanceAfter != balanceBefore) revert UnexpectedInventory(balanceAfter, balanceBefore);
         emit BackrunSettled(trade.input, gross, donation, each, each, each, treasuryPayout);
@@ -139,7 +152,7 @@ contract FlashArbExecutor is IUnlockCallback {
         if (baseDelta <= 0) revert InsufficientSurplus(0, trade.minAfterDonation);
 
         uint256 gross = uint256(baseDelta);
-        uint256 donation = gross * LP_BPS / BPS;
+        uint256 donation = gross * surplusSplit.lpBps / BPS;
         uint256 remainder = gross - donation;
         if (remainder < trade.minAfterDonation) revert InsufficientSurplus(remainder, trade.minAfterDonation);
         if (donation == 0) revert DonationTooSmall();

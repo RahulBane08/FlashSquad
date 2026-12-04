@@ -21,4 +21,14 @@ This builds and runs from a scratch copy. It requires Foundry, Solidity 0.8.26 a
 
 The harness prints the payout table, governed account address and transaction hashes. Those hashes refer to the disposable local chain. The harness uses a fixed Scout candidate and a deterministic simulation for Risk. Live inference, ENS configuration, and hosting are a later milestone.
 
+## Per-strategy payout
+
+Each executor deployment locks its LP, combined agent, and treasury shares in basis points. They must sum to 10,000 and leave a positive share on each side of the LP donation. Agents share their allocation equally. Treasury receives the amount left after rounding. The configured shares are readable through `surplusSplit()`.
+
+The default is 40% LPs, 18% agents, and 42% treasury. To run the same fixture with a 60% LP, 15% agents, and 25% treasury policy:
+
+```bash
+SURPLUS_SPLIT_BPS=6000,1500,2500 bash script/verify-local.sh
+```
+
 `script/preflight.mjs` is a separate read-only Sepolia probe. The local verifier does not invoke it.

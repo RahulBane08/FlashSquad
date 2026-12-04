@@ -51,9 +51,7 @@ abstract contract FlashArbExecutorTest is Test {
         FixtureToken two = new FixtureToken("FIXTURE_B", address(this));
         (FixtureToken lower, FixtureToken higher) = address(one) < address(two) ? (one, two) : (two, one);
         (base, weth) = baseFirst() ? (lower, higher) : (higher, lower);
-        tradeExecutor = new FlashArbExecutor(
-            manager, GOVERNED, base, weth, FlashArbExecutor.Recipients(SCOUT, RISK, EXEC, TREASURY)
-        );
+        tradeExecutor = _deployExecutor(4000, 1800, 4200);
         (poolA, poolB) = tradeExecutor.poolKeys();
         assertEq(tradeExecutor.baseIsCurrency0(), baseFirst());
         manager.initialize(poolA, Q96);
@@ -81,6 +79,34 @@ abstract contract FlashArbExecutorTest is Test {
     }
 
     function test_SettlesFromZeroInventoryAndConservesSurplus() public {
+        _checkSettlement(4000, 1800, 4200);
+    }
+
+    function test_NonDefaultSplitChangesDonationAndPayouts() public {
+        tradeExecutor = _deployExecutor(6000, 1500, 2500);
+        _checkSettlement(6000, 1500, 2500);
+    }
+
+    function test_RejectsSplitThatDoesNotSumToTenThousand() public {
+        vm.expectRevert(FlashArbExecutor.InvalidSurplusSplit.selector);
+        _deployExecutor(4000, 1800, 4199);
+    }
+
+    function test_RejectsSplitWithoutLpShare() public {
+        vm.expectRevert(FlashArbExecutor.InvalidSurplusSplit.selector);
+        _deployExecutor(0, 1800, 8200);
+    }
+
+    function test_RejectsSplitThatLeavesNothingAfterDonation() public {
+        vm.expectRevert(FlashArbExecutor.InvalidSurplusSplit.selector);
+        _deployExecutor(10000, 0, 0);
+    }
+
+    function _checkSettlement(uint16 lpBps, uint16 agentsBps, uint16 treasuryBps) private {
+        (uint16 configuredLp, uint16 configuredAgents, uint16 configuredTreasury) = tradeExecutor.surplusSplit();
+        assertEq(configuredLp, lpBps);
+        assertEq(configuredAgents, agentsBps);
+        assertEq(configuredTreasury, treasuryBps);
         uint256 snapshot = vm.snapshotState();
         NoDonation control = new NoDonation(manager);
         uint256 gross = control.run(poolA, poolB, baseFirst(), trade);
@@ -92,9 +118,9 @@ abstract contract FlashArbExecutorTest is Test {
         vm.prank(GOVERNED);
         tradeExecutor.executeBackrun(trade);
         assertApproxEqAbs(gross, 415.508791242 ether, 1e10);
-        uint256 donation = gross * 4 / 10;
+        uint256 donation = gross * lpBps / 10_000;
         uint256 remainder = gross - donation;
-        uint256 each = remainder / 10;
+        uint256 each = gross * agentsBps / 30_000;
         assertEq(base.balanceOf(SCOUT), each);
         assertEq(base.balanceOf(RISK), each);
         assertEq(base.balanceOf(EXEC), each);
@@ -106,6 +132,20 @@ abstract contract FlashArbExecutorTest is Test {
             _poolABaseGrowth() - controlGrowth,
             (donation << 128) / 100_000 ether,
             "extra in-range LP fee growth equals donation, after Q128 rounding"
+        );
+    }
+
+    function _deployExecutor(uint16 lpBps, uint16 agentsBps, uint16 treasuryBps)
+        private
+        returns (FlashArbExecutor)
+    {
+        return new FlashArbExecutor(
+            manager,
+            GOVERNED,
+            base,
+            weth,
+            FlashArbExecutor.Recipients(SCOUT, RISK, EXEC, TREASURY),
+            FlashArbExecutor.SurplusSplit(lpBps, agentsBps, treasuryBps)
         );
     }
 
