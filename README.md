@@ -8,6 +8,8 @@ The liquidation demo runs on a disposable Anvil chain with Uniswap v4 core, Blox
 
 ## Run the local fixture
 
+For the browser demo, run `npm run demo:desk` and open `http://127.0.0.1:4318`. The desk shows a recorded receipt and can verify a fresh liquidation on a disposable local chain.
+
 ```bash
 bash script/verify-local.sh
 ```
@@ -47,6 +49,18 @@ SURPLUS_SPLIT_BPS=6000,1500,2500 bash script/verify-local.sh
 ```
 
 `script/preflight.mjs` is a separate read-only Sepolia probe. The local verifier does not invoke it.
+
+## Public testnet demonstration
+
+The Base Sepolia demo liquidated a seeded position, ran the selected route through Bloxchain, and donated 126.13 demo USDC to the v4 pool. The same account rejected Scout's unauthorized submission. [Governed account](https://sepolia.basescan.org/address/0x470982F9D4D767D156a865aeE57DADE430Dc6545) · [Accepted liquidation](https://sepolia.basescan.org/tx/0x774fc4466097400a3d5d19a803d59e8f5c2d05e73f9c919b4e18c2319408b746) · [Rejected submission](https://sepolia.basescan.org/tx/0x53877259ad4ddb1cd65ec6d45a66ab5dc89a271864f568e783404d9218dcaf13)
+
+The deployment harness supports Base Sepolia and Ethereum Sepolia. It uses the official Uniswap v4 PoolManager and Bloxchain catalog. It deploys a seeded lender and fixture tokens and prints hashes for the accepted and rejected transactions. Prepare the build with `forge build` before running it. Keep the owner-only test keys file outside this repository. The JSON file uses owner, setup, recovery, risk, executor, scout, lp, and treasury keys. Fund the owner on the target testnet, and use a fresh set for a fresh deployment.
+
+```bash
+DEMO_NETWORK=base-sepolia FLASHSQUAD_TEST_KEY_FILE=/path/to/test-keys.json npm run demo:local
+```
+
+ENS records use Ethereum Sepolia independently of the execution network. `node script/ens-agents.mjs` reads the three names. With test ETH, an approved public demo URL, `ENS_PUBLISH=1`, and the same keys file, the script can register the parent and publish wildcard agent records. Set `FLASHSQUAD_ENS_NAMESPACE=flashsquad.eth` during execution to verify that all three names resolve to the configured roles before sending transactions.
 
 ## Liquidation route decision
 

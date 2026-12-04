@@ -1,0 +1,36 @@
+{
+  "name": "FlashSquad",
+  "environment": "base-sepolia",
+  "chainId": 84532,
+  "market": "seeded test fixture",
+  "agents": null,
+  "strategy": "LIQUIDATION_ALONE",
+  "simulatedCandidates": 3,
+  "governedAccount": "0x470982F9D4D767D156a865aeE57DADE430Dc6545",
+  "executor": "0xf441b481e5835a1a627d7ead6350ae49f5d50e00",
+  "lender": "0x93628f6e1b3827efd87225fa7d9e19ea80e1aa3d",
+  "manager": "0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408",
+  "surplusSplit": {
+    "lpBps": 7200,
+    "agentsBps": 1800,
+    "treasuryBps": 1000
+  },
+  "allowed": "0x774fc4466097400a3d5d19a803d59e8f5c2d05e73f9c919b4e18c2319408b746",
+  "blocked": {
+    "hash": "0x53877259ad4ddb1cd65ec6d45a66ab5dc89a271864f568e783404d9218dcaf13",
+    "reason": "NoPermission"
+  },
+  "payout": {
+    "borrower": "0xd3963cDc793740016C2dB4eEca4916f7AA215Ae6",
+    "principal": "1000000000000000000000",
+    "collateral": "1200000000000000000000",
+    "debt": "1000000000000000000000",
+    "sale": "1185184892400547829334",
+    "arbGain": "0",
+    "netSurplus": "175184892400547829334",
+    "lpDonation": "126133122528394437120",
+    "costReserve": "10000000000000000000",
+    "eachAgent": "10511093544032869760",
+    "treasuryPayout": "17518489240054782934"
+  }
+}

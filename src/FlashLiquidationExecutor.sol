@@ -22,7 +22,11 @@ struct LiquidationMarket {
 
 interface ILiquidationLender {
     function liquidate(
-        LiquidationMarket calldata market, address borrower, uint256 seizedAssets, uint256 repaidShares, bytes calldata data
+        LiquidationMarket calldata market,
+        address borrower,
+        uint256 seizedAssets,
+        uint256 repaidShares,
+        bytes calldata data
     ) external returns (uint256 seized, uint256 repaid);
 }
 
@@ -71,8 +75,17 @@ contract FlashLiquidationExecutor is IUnlockCallback {
     error ArbitrageUnprofitable();
 
     event LiquidationSettled(
-        address indexed borrower, uint256 principal, uint256 collateral, uint256 debt, uint256 sale, uint256 arbGain,
-        uint256 netSurplus, uint256 lpDonation, uint256 costReserve, uint256 eachAgent, uint256 treasuryPayout
+        address indexed borrower,
+        uint256 principal,
+        uint256 collateral,
+        uint256 debt,
+        uint256 sale,
+        uint256 arbGain,
+        uint256 netSurplus,
+        uint256 lpDonation,
+        uint256 costReserve,
+        uint256 eachAgent,
+        uint256 treasuryPayout
     );
 
     IPoolManager public immutable manager;
@@ -86,15 +99,19 @@ contract FlashLiquidationExecutor is IUnlockCallback {
     SurplusSplit public surplusSplit;
 
     constructor(
-        IPoolManager poolManager, ILiquidationLender marketLender, address account,
-        LiquidationMarket memory liquidationMarket, Recipients memory payout, SurplusSplit memory split
+        IPoolManager poolManager,
+        ILiquidationLender marketLender,
+        address account,
+        LiquidationMarket memory liquidationMarket,
+        Recipients memory payout,
+        SurplusSplit memory split
     ) {
         if (
             address(poolManager).code.length == 0 || address(marketLender).code.length == 0 || account == address(0)
                 || liquidationMarket.loanToken.code.length == 0 || liquidationMarket.collateralToken.code.length == 0
-                || liquidationMarket.loanToken == liquidationMarket.collateralToken
-                || payout.scout == address(0) || payout.risk == address(0) || payout.executor == address(0)
-                || payout.treasury == address(0) || split.lpBps == 0 || split.lpBps >= 10_000
+                || liquidationMarket.loanToken == liquidationMarket.collateralToken || payout.scout == address(0)
+                || payout.risk == address(0) || payout.executor == address(0) || payout.treasury == address(0)
+                || split.lpBps == 0 || split.lpBps >= 10_000
                 || uint256(split.lpBps) + split.agentsBps + split.treasuryBps != 10_000
         ) revert InvalidConfiguration();
         manager = poolManager;
@@ -112,7 +129,8 @@ contract FlashLiquidationExecutor is IUnlockCallback {
         Currency loan = Currency.wrap(address(loanToken));
         Currency collateral = Currency.wrap(address(collateralToken));
         (Currency first, Currency second) = loanFirst ? (loan, collateral) : (collateral, loan);
-        return (PoolKey(first, second, 500, 10, IHooks(address(0))), PoolKey(first, second, 3000, 60, IHooks(address(0))));
+        return
+            (PoolKey(first, second, 500, 10, IHooks(address(0))), PoolKey(first, second, 3000, 60, IHooks(address(0))));
     }
 
     function executeLiquidation(Trade calldata trade) external returns (Settlement memory result) {
@@ -135,8 +153,17 @@ contract FlashLiquidationExecutor is IUnlockCallback {
         if (treasury != 0) loanToken.safeTransfer(payout.treasury, treasury);
 
         emit LiquidationSettled(
-            trade.borrower, trade.principal, result.collateral, result.debt, result.sale, result.arbGain,
-            result.netSurplus, result.donation, trade.costReserve, each, treasury
+            trade.borrower,
+            trade.principal,
+            result.collateral,
+            result.debt,
+            result.sale,
+            result.arbGain,
+            result.netSurplus,
+            result.donation,
+            trade.costReserve,
+            each,
+            treasury
         );
     }
 
@@ -197,7 +224,10 @@ contract FlashLiquidationExecutor is IUnlockCallback {
     function _swap(PoolKey memory key, bool zeroForOne, uint256 amount) private returns (uint256 output) {
         if (amount == 0 || amount > uint256(uint128(type(int128).max))) revert InvalidFill();
         BalanceDelta delta = manager.swap(
-            key, SwapParams(zeroForOne, -int256(amount), zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1),
+            key,
+            SwapParams(
+                zeroForOne, -int256(amount), zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            ),
             ""
         );
         int256 inputDelta = zeroForOne ? delta.amount0() : delta.amount1();

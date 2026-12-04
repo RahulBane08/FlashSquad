@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -15,12 +15,22 @@ import {
   keccak256, parseAbiParameters, parseEther, parseEventLogs, stringToHex, toFunctionSelector, toHex, zeroAddress,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { foundry } from "viem/chains";
+import { baseSepolia, foundry, sepolia } from "viem/chains";
 import { DEFAULT_SURPLUS_SPLIT } from "./replay-policy.mjs";
 import { selectLiquidationRoute } from "./liquidation-selector.mjs";
+import { resolveAgentDirectory } from "./ens-directory.mjs";
 
 const productName = process.env.DEMO_NAME ?? "FlashSquad";
-const liquidationDemo = process.env.DEMO_STRATEGY === "liquidation";
+const network = process.env.DEMO_NETWORK ?? "local";
+const publicNetworks = {
+  sepolia: { chain: sepolia, rpc: "https://ethereum-sepolia-rpc.publicnode.com", manager: "0xe03a1074c86cfedd5c142c4f04f1a1536e203543" },
+  "base-sepolia": { chain: baseSepolia, rpc: "https://sepolia.base.org", manager: "0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408" },
+};
+const networkConfig = publicNetworks[network];
+assert.ok(network === "local" || networkConfig, "Invalid demo network");
+const publicDemo = Boolean(networkConfig);
+const chain = networkConfig?.chain ?? foundry;
+const liquidationDemo = publicDemo || process.env.DEMO_STRATEGY === "liquidation";
 const hopCount = Number(process.env.DEMO_HOPS ?? "2");
 assert.ok(hopCount === 2 || hopCount === 4, "DEMO_HOPS must be 2 or 4");
 const splitInput = process.env.SURPLUS_SPLIT_BPS ?? [
@@ -112,16 +122,41 @@ async function localChain() {
 }
 
 async function demo(client, url) {
+  const keyNames = ["owner", "setup", "recovery", "risk", "executor", "scout", "lp", "treasury"];
+  let storedKeys;
+  if (publicDemo) {
+    const keyPath = process.env.FLASHSQUAD_TEST_KEY_FILE;
+    assert.ok(keyPath, "Set FLASHSQUAD_TEST_KEY_FILE to a private JSON file of dedicated test keys");
+    assert.equal(statSync(keyPath).mode & 0o077, 0, "Test key file must be owner-only");
+    storedKeys = JSON.parse(readFileSync(keyPath, "utf8"));
+    for (const name of keyNames) assert.ok(/^0x[0-9a-fA-F]{64}$/.test(storedKeys[name] ?? ""), `Invalid ${name} key`);
+  }
   const keys = Object.fromEntries(
-    ["owner", "setup", "recovery", "risk", "executor", "scout", "lp", "treasury"].map((name) =>
-      [name, privateKeyToAccount(generatePrivateKey())]),
+    keyNames.map((name) => [name, privateKeyToAccount(storedKeys?.[name] ?? generatePrivateKey())]),
   );
-  await Promise.all(Object.values(keys).map(({ address }) =>
-    client.request({ method: "anvil_setBalance", params: [address, toHex(parseEther("100"))] }),
-  ));
-  const wallet = (account) => createWalletClient({ account, chain: foundry, transport: http(url) });
+  assert.equal(new Set(Object.values(keys).map(({ address }) => address)).size, keyNames.length);
+  const namespace = publicDemo ? process.env.FLASHSQUAD_ENS_NAMESPACE : undefined;
+  const ensClient = chain.id === sepolia.id ? client : createPublicClient({
+    chain: sepolia, transport: http(process.env.SEPOLIA_RPC_URL ?? publicNetworks.sepolia.rpc),
+  });
+  const discovered = namespace ? await resolveAgentDirectory(ensClient, namespace) : null;
+  if (discovered) {
+    for (const [role, profile] of Object.entries(discovered)) {
+      const expected = keys[role === "exec" ? "executor" : role].address.toLowerCase();
+      assert.equal(profile.address?.toLowerCase(), expected, `ENS address mismatch for ${profile.name}`);
+      assert.ok(profile.context && profile.web, `Incomplete agent record for ${profile.name}`);
+    }
+  }
+  if (!publicDemo) {
+    await Promise.all(Object.values(keys).map(({ address }) =>
+      client.request({ method: "anvil_setBalance", params: [address, toHex(parseEther("100"))] }),
+    ));
+  }
+  const wallet = (account) => createWalletClient({ account, chain, transport: http(url) });
   const owner = wallet(keys.owner);
-  const wait = async (hash) => client.waitForTransactionReceipt({ hash, pollingInterval: 25, timeout: 10000 });
+  const wait = async (hash) => client.waitForTransactionReceipt({
+    hash, pollingInterval: publicDemo ? 2_000 : 25, timeout: publicDemo ? 180_000 : 10_000,
+  });
   const send = async (sender, address, abi, functionName, args, gas) => {
     const receipt = await wait(await sender.writeContract({ address, abi, functionName, args, gas }));
     assert.equal(receipt.status, "success", `${functionName}: ${receipt.transactionHash}`);
@@ -136,12 +171,43 @@ async function demo(client, url) {
     return receipt.contractAddress;
   };
   const library = {};
-  for (const name of ["EngineBlox", "SecureOwnableDefinitions", "RuntimeRBACDefinitions", "GuardControllerDefinitions"]) {
-    library[name] = await deploy(official(name), [], library);
+  let factoryAddress;
+  let factoryGas = 16_777_216n;
+  if (publicDemo) {
+    const catalog = artifact("../node_modules/@bloxchain/contracts/official-deployed-addresses.json");
+    const supported = catalog.networks[network];
+    assert.equal(supported.chainId, chain.id);
+    const addresses = catalog.catalog.contracts;
+    factoryAddress = addresses.BasicFactory.address;
+    factoryGas = BigInt(supported.gas?.BasicFactory?.sendWithGasLimit ?? addresses.BasicFactory.gas.sendWithGasLimit);
+    for (const [name, { address, linkTime }] of Object.entries(addresses)) {
+      assert.ok((await client.getCode({ address }))?.length > 2, `Missing official ${name} contract`);
+      if (linkTime) library[name] = address;
+    }
+    assert.ok((await client.getCode({ address: networkConfig.manager }))?.length > 2, "Missing official Uniswap PoolManager");
+    const fee = await client.estimateFeesPerGas();
+    const walletBalance = await client.getBalance({ address: keys.owner.address });
+    const feeCap = fee.maxFeePerGas;
+    const actorReserve = feeCap * 10_000_000n;
+    const required = feeCap * (factoryGas + 48_000_000n);
+    assert.ok(walletBalance >= required,
+      `${chain.name} wallet ${keys.owner.address} has ${walletBalance} wei, estimated setup budget is ${required} wei`);
+    for (const role of ["setup", "executor", "scout"]) {
+      const to = keys[role].address;
+      const balance = await client.getBalance({ address: to });
+      if (balance < actorReserve) {
+        const funded = await wait(await owner.sendTransaction({ to, value: actorReserve - balance }));
+        assert.equal(funded.status, "success", `Could not fund ${role}`);
+      }
+    }
+  } else {
+    for (const name of ["EngineBlox", "SecureOwnableDefinitions", "RuntimeRBACDefinitions", "GuardControllerDefinitions"]) {
+      library[name] = await deploy(official(name), [], library);
+    }
+    const implementation = await deploy(official("BasicAccount"), [], library);
+    factoryAddress = await deploy(official("BasicFactory"), [implementation]);
   }
-  const implementation = await deploy(official("BasicAccount"), [], library);
-  const factoryAddress = await deploy(official("BasicFactory"), [implementation]);
-  const factory = new BasicFactory(client, owner, factoryAddress, foundry, 16_777_216n);
+  const factory = new BasicFactory(client, owner, factoryAddress, chain, factoryGas);
   const minted = await factory.cloneBlox({
     initialOwner: keys.owner.address,
     broadcaster: keys.setup.address,
@@ -153,7 +219,7 @@ async function demo(client, url) {
   assert.equal(await factory.isClone(governedAccount), true);
 
   const managerArtifact = compiled("PoolManager");
-  const manager = await deploy(managerArtifact, [keys.owner.address]);
+  const manager = publicDemo ? networkConfig.manager : await deploy(managerArtifact, [keys.owner.address]);
   const fixtureArtifact = compiled("FixtureToken");
   const base = await deploy(fixtureArtifact, ["DEMO_USDC", keys.owner.address]);
   const weth = await deploy(fixtureArtifact, [liquidationDemo ? "DEMO_CBTC" : "DEMO_WETH", keys.owner.address]);
@@ -172,7 +238,7 @@ async function demo(client, url) {
   const liquidityArtifact = compiled("PoolModifyLiquidityTest");
   const liquidityRouter = await deploy(liquidityArtifact, [manager]);
   const swapArtifact = compiled("PoolSwapTest");
-  const swapRouter = await deploy(swapArtifact, [manager]);
+  const swapRouter = liquidationDemo ? null : await deploy(swapArtifact, [manager]);
   const recipients = {
     scout: keys.scout.address, risk: keys.risk.address, executor: keys.executor.address, treasury: keys.treasury.address,
   };
@@ -201,20 +267,20 @@ async function demo(client, url) {
   for (const token of tokens) {
     await send(owner, token, fixtureArtifact.abi, "approve", [liquidityRouter, parseEther("60000")]);
   }
-  await send(owner, weth, fixtureArtifact.abi, "approve", [swapRouter, skewAmount]);
+  if (swapRouter) await send(owner, weth, fixtureArtifact.abi, "approve", [swapRouter, skewAmount]);
   for (const pool of pools) {
     await send(owner, liquidityRouter, liquidityArtifact.abi, "modifyLiquidity", [
       pool, { tickLower: -6000, tickUpper: 6000, liquidityDelta: parseEther("100000"), salt: toHex(0, { size: 32 }) }, "0x",
     ]);
   }
   const setupWallet = wallet(keys.setup);
-  const guard = new GuardController(client, setupWallet, governedAccount, foundry);
-  const rbac = new RuntimeRBAC(client, setupWallet, governedAccount, foundry);
+  const guard = new GuardController(client, setupWallet, governedAccount, chain);
+  const rbac = new RuntimeRBAC(client, setupWallet, governedAccount, chain);
   const accountAbi = official("BasicAccount").abi;
 
   async function signRequest(key, target, handler, selector, executionParams, operationType, gasLimit) {
-    const sdkSigner = new MetaTransactionSigner(client, wallet(key), governedAccount, foundry);
-    const metaParams = await guard.createMetaTxParams(governedAccount, handler, signAction, 120n, 0n, key.address);
+    const sdkSigner = new MetaTransactionSigner(client, wallet(key), governedAccount, chain);
+    const metaParams = await guard.createMetaTxParams(governedAccount, handler, signAction, publicDemo ? 900n : 120n, 0n, key.address);
     const unsigned = await sdkSigner.createUnsignedMetaTransactionForNew({
       requester: key.address, target, value: 0n, gasLimit, operationType,
       executionSelector: selector, executionParams,
@@ -283,7 +349,8 @@ async function demo(client, url) {
         })),
       ];
       const results = await Promise.all(options.map(async (option) => {
-        const trade = { borrower, principal, seizedAssets, ...option, minNetSurplus: 1n, deadline: block.timestamp + 120n };
+        const trade = { borrower, principal, seizedAssets, ...option, minNetSurplus: 1n,
+          deadline: block.timestamp + (publicDemo ? 900n : 120n) };
         try {
           const { result } = await quoteLiquidation(trade, block.number);
           return { state: block.hash, route: trade, proceeds: result.sale + result.arbGain, debt: result.debt, cost: trade.costReserve };
@@ -312,7 +379,7 @@ async function demo(client, url) {
     assert.equal(request.txRecord.params.executionSelector, executeRoute);
     assert.equal(request.txRecord.params.target.toLowerCase(), executor.toLowerCase());
     const blocked = await rejectBeforeSettlement(keys.scout, request, "NoPermission");
-    const tradeGuard = new GuardController(client, wallet(keys.executor), governedAccount, foundry);
+    const tradeGuard = new GuardController(client, wallet(keys.executor), governedAccount, chain);
     const sent = await tradeGuard.requestAndApproveExecution(request, { from: keys.executor.address });
     const receipt = await tradeGuard.waitForTransactionAndAssertInner(sent);
     const settled = parseEventLogs({
@@ -340,7 +407,10 @@ async function demo(client, url) {
     assert.equal(donations[0].args.id, poolId(poolA));
     assert.equal(baseFirst ? donations[0].args.amount0 : donations[0].args.amount1, payout.lpDonation);
     return {
-      name: productName, environment: "local-anvil", chainId: foundry.id, market: "seeded test fixture",
+      name: productName,
+      environment: publicDemo ? (["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname) ? `${network}-fork` : network)
+        : "local-anvil",
+      chainId: chain.id, market: "seeded test fixture", agents: discovered,
       strategy: reviewed.mode, simulatedCandidates: 3, governedAccount, executor, lender, manager, surplusSplit,
       allowed: receipt.transactionHash, blocked, payout,
     };
@@ -457,9 +527,14 @@ async function demo(client, url) {
   };
 }
 
-const { client, url, anvil } = await localChain();
+const connection = publicDemo
+  ? { url: (network === "base-sepolia" ? process.env.BASE_SEPOLIA_RPC_URL : process.env.SEPOLIA_RPC_URL) ?? networkConfig.rpc }
+  : await localChain();
+const { url, anvil } = connection;
+const client = connection.client ?? createPublicClient({ chain, transport: http(url, { timeout: 30_000 }) });
 try {
+  assert.equal(await client.getChainId(), chain.id, "RPC chain ID does not match the demo environment");
   console.log(JSON.stringify(await demo(client, url), (_, value) => typeof value === "bigint" ? value.toString() : value, 2));
 } finally {
-  anvil.kill();
+  anvil?.kill();
 }

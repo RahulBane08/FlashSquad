@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlashSquad · Liquidation desk</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <header class="shell top">
+    <a class="wordmark" href="./">Flash<span>Squad</span></a>
+    <a class="source" href="https://github.com/RahulBane08/FlashSquad">Source on GitHub</a>
+  </header>
+  <main class="shell">
+    <section class="intro" aria-labelledby="heading">
+      <div>
+        <h1 id="heading">Liquidation desk</h1>
+        <p>Compare routes, approve a liquidation, and show where the surplus goes.</p>
+      </div>
+      <button type="button" id="run" hidden>Run local demo</button>
+    </section>
+    <p class="status" id="status" role="status">Loading verified demo receipt…</p>
+    <section class="summary" id="summary" aria-labelledby="result-title" hidden>
+      <div class="main-result">
+        <h2 id="result-title">LP rebate</h2>
+        <p class="number" id="rebate"></p>
+        <p class="muted" id="unit"></p>
+      </div>
+      <div class="settlement">
+        <p class="route" id="route"></p>
+        <dl>
+          <div><dt>Flash draw</dt><dd id="principal"></dd></div>
+          <div><dt>Collateral sale</dt><dd id="sale"></dd></div>
+          <div><dt>Distributable surplus</dt><dd id="surplus"></dd></div>
+        </dl>
+      </div>
+    </section>
+    <section id="detail" class="details" hidden>
+      <div>
+        <h2>Surplus split</h2>
+        <div class="distribution" aria-hidden="true" id="distribution"><span></span><span></span><span></span></div>
+        <dl class="payouts">
+          <div><dt id="lp-label"></dt><dd id="lp-value"></dd></div>
+          <div><dt id="agent-label"></dt><dd id="agent-value"></dd></div>
+          <div><dt id="treasury-label"></dt><dd id="treasury-value"></dd></div>
+        </dl>
+      </div>
+      <div>
+        <h2>Agent decisions</h2>
+        <ol class="decisions">
+          <li id="scout"><strong>Scout</strong><span id="scout-decision"></span></li>
+          <li id="risk"><strong>Risk</strong><span>Signed the reviewed transaction</span></li>
+          <li id="exec"><strong>Executor</strong><span>Settled through the governed account</span></li>
+        </ol>
+      </div>
+    </section>
+    <section class="receipts" id="receipts" aria-labelledby="receipts-title" hidden>
+      <h2 id="receipts-title">Transaction evidence</h2>
+      <dl>
+        <div><dt>Approved liquidation</dt><dd id="allowed"></dd></div>
+        <div><dt id="blocked-label">Blocked Scout request</dt><dd id="blocked"></dd></div>
+      </dl>
+    </section>
+  </main>
+</body>
+</html>

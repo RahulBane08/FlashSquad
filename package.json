@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "demo:desk": "node script/demo-server.mjs",
     "demo:local": "node script/local-demo.mjs",
     "preflight:sepolia": "node script/preflight.mjs"
   },

@@ -36,7 +36,10 @@ contract FlashLiquidationExecutorTest is Test {
         collateral = new FixtureToken("DEMO_CBTC", address(this));
         lender = new FixtureLender(loan, collateral, address(this));
         liquidator = new FlashLiquidationExecutor(
-            manager, lender, GOVERNED, LiquidationMarket(address(loan), address(collateral), address(0), address(0), 0),
+            manager,
+            lender,
+            GOVERNED,
+            LiquidationMarket(address(loan), address(collateral), address(0), address(0), 0),
             FlashLiquidationExecutor.Recipients(SCOUT, RISK, EXEC, TREASURY),
             FlashLiquidationExecutor.SurplusSplit(7200, 1800, 1000)
         );
@@ -52,7 +55,8 @@ contract FlashLiquidationExecutorTest is Test {
         lp.modifyLiquidity(alternative, position, "");
         collateral.approve(address(lender), SEIZED);
         lender.seed(BORROWER, DEBT, SEIZED);
-        trade = FlashLiquidationExecutor.Trade(BORROWER, SEIZED, DEBT, 0, false, RESERVE, 100 ether, block.timestamp + 60);
+        trade =
+            FlashLiquidationExecutor.Trade(BORROWER, SEIZED, DEBT, 0, false, RESERVE, 100 ether, block.timestamp + 60);
     }
 
     function testRepaysDrawAndPaysLpsAgentsAndTreasury() public {

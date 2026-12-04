@@ -33,9 +33,13 @@ contract FixtureLender is ILiquidationLender {
         collateral.safeTransferFrom(msg.sender, address(this), collateralAmount);
     }
 
-    function liquidate(LiquidationMarket calldata market, address account, uint256 amount, uint256 shares, bytes calldata data)
-        external returns (uint256, uint256)
-    {
+    function liquidate(
+        LiquidationMarket calldata market,
+        address account,
+        uint256 amount,
+        uint256 shares,
+        bytes calldata data
+    ) external returns (uint256, uint256) {
         if (
             account != borrower || amount != seized || debt == 0 || shares != 0 || data.length != 0
                 || market.loanToken != address(loan) || market.collateralToken != address(collateral)
