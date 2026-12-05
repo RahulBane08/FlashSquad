@@ -120,7 +120,7 @@ let stopping = false;
 for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => { stopping = true; });
 
 const recordTrack = signer?.ensWriter && createTrackRecorder(
-  async (hash) => recordSettlement({ ensClient, wallet: signer.ensWriter, namespace: config.ens.namespace,
+  async (hash) => recordSettlement({ ensClient, client, wallet: signer.ensWriter, namespace: config.ens.namespace,
     receipt: await client.getTransactionReceipt({ hash }) }), report);
 
 async function recover(entry, block) {

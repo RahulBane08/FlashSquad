@@ -1,5 +1,6 @@
 import { encodeFunctionData, getAddress, parseAbi, parseEventLogs, toHex } from "viem";
 import { normalize, packetToBytes } from "viem/ens";
+import { modularAbi } from "./modular-scout.mjs";
 
 export const agentRoles = Object.freeze({
   scout: "Compares liquidation routes on the same starting state.",
@@ -42,19 +43,24 @@ const settledAbi = parseAbi([
   "event PlanSettled(bytes32 indexed strategyId,uint64 version,address indexed borrower,uint256 principal,uint256 debt,uint256 donation,uint256 netSurplus,uint256 costReserve,uint256 eachAgent,uint256 treasuryPayout)",
 ]);
 const resolverAbi = parseAbi(["function setText(bytes name,string key,string value)", "function multicall(bytes[] data) returns(bytes[])"]);
-export const trackRecordKeys = ["flashsquad.last-settlement", "flashsquad.settlements", "flashsquad.earned", "flashsquad.lp-donated"];
+// Amounts are keyed by chain and payout token, so totals in different assets never mix (and legacy unkeyed totals are not reused).
+export const trackRecordKeys = (chainId, token) => ["flashsquad.last-settlement", "flashsquad.settlements",
+  `flashsquad.earned:${chainId}:${token.toLowerCase()}`, `flashsquad.lp-donated:${chainId}:${token.toLowerCase()}`];
 
 // Adds one settlement to each agent's ENS track record. Totals are read back from ENS, so a missed write is not retried.
-export async function recordSettlement({ ensClient, wallet, namespace, receipt }) {
+export async function recordSettlement({ ensClient, wallet, namespace, receipt, client }) {
   const [settled] = parseEventLogs({ abi: settledAbi, eventName: "PlanSettled", logs: receipt.logs });
   if (!settled) throw new Error("No PlanSettled event in the settlement receipt");
-  const { eachAgent, donation } = settled.args;
+  const { eachAgent, donation, strategyId } = settled.args;
+  const [chainId, { loan }] = await Promise.all([client.getChainId(), client.readContract({ address: settled.address,
+    abi: modularAbi, functionName: "strategy", args: [strategyId], blockNumber: receipt.blockNumber })]);
+  const keys = trackRecordKeys(chainId, loan);
   const total = (text) => /^\d+$/.test(text ?? "") ? BigInt(text) : 0n;
   const calls = await Promise.all(Object.keys(agentRoles).map(async (role) => {
     const name = normalize(`${role}.${namespace}`);
-    const [, count, earned, donated] = await Promise.all(trackRecordKeys.map((key) => ensClient.getEnsText({ name, key })));
+    const [, count, earned, donated] = await Promise.all(keys.map((key) => ensClient.getEnsText({ name, key })));
     const values = [receipt.transactionHash, total(count) + 1n, total(earned) + eachAgent, total(donated) + donation];
-    return trackRecordKeys.map((key, index) => encodeFunctionData({
+    return keys.map((key, index) => encodeFunctionData({
       abi: resolverAbi, functionName: "setText", args: [toHex(packetToBytes(name)), key, String(values[index])],
     }));
   }));

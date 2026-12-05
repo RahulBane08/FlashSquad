@@ -25,7 +25,7 @@ test("a swapped, missing or treasury address refuses to run", async () => {
   await assert.rejects(check({ scout, risk, exec: treasury }), /executor pays exec at 0x0+abc/);
 });
 
-test("a settlement adds to each agent's ENS totals in one write", async () => {
+test("settlements in two payout assets keep separate ENS totals and ignore legacy unkeyed totals", async () => {
   const { decodeFunctionData, encodeAbiParameters, encodeEventTopics, parseAbi, toHex } = await import("viem");
   const { packetToBytes } = await import("viem/ens");
   const { recordSettlement, trackRecordKeys } = await import("../script/ens-directory.mjs");
@@ -33,25 +33,42 @@ test("a settlement adds to each agent's ENS totals in one write", async () => {
     "event PlanSettled(bytes32 indexed strategyId,uint64 version,address indexed borrower,uint256 principal,uint256 debt,uint256 donation,uint256 netSurplus,uint256 costReserve,uint256 eachAgent,uint256 treasuryPayout)",
     "function setText(bytes name,string key,string value)", "function multicall(bytes[] data) returns(bytes[])",
   ]);
-  const log = { address: exec, topics: encodeEventTopics({ abi, eventName: "PlanSettled", args: { strategyId: `0x${"1".repeat(64)}`, borrower: scout } }),
-    data: encodeAbiParameters(Array(8).fill({ type: "uint256" }).map((t, i) => i ? t : { type: "uint64" }), [1n, 500n, 400n, 80n, 100n, 3n, 5n, 2n]) };
-  const receipt = { transactionHash: `0x${"f".repeat(64)}`, logs: [log] };
-  const stored = { "scout.flashsquad.eth": { "flashsquad.settlements": "2", "flashsquad.earned": "10", "flashsquad.lp-donated": "100" } };
-  let sent;
+  const usdc = "0xBa50Cd2A20f6DA35D788639E581bca8d0B5d4D5f";
+  const fixture = "0x4AD57a5253B95C38A3f1f37D1224F6faA3BfC58f";
+  const strategies = { [`0x${"1".repeat(64)}`]: usdc, [`0x${"2".repeat(64)}`]: fixture };
+  const settlement = (strategyId, hashDigit, donation, eachAgent) => ({ transactionHash: `0x${hashDigit.repeat(64)}`, to: treasury, blockNumber: 9n, logs: [{
+    address: exec, topics: encodeEventTopics({ abi, eventName: "PlanSettled", args: { strategyId, borrower: scout } }),
+    data: encodeAbiParameters(Array(8).fill({ type: "uint256" }).map((t, i) => i ? t : { type: "uint64" }), [1n, 500n, 400n, donation, 100n, 3n, eachAgent, 2n]) }] });
+  const client = {
+    getChainId: async () => 84532,
+    readContract: async ({ address, functionName, args: [id], blockNumber }) => {
+      assert.deepEqual([address, functionName, blockNumber], [exec, "strategy", 9n]);
+      return { loan: strategies[id] };
+    },
+  };
+  const stored = { "scout.flashsquad.eth": { "flashsquad.settlements": "1", "flashsquad.earned": "35485", "flashsquad.lp-donated": "567772" } };
   const ensClient = {
     getEnsText: async ({ name, key }) => stored[name]?.[key] ?? null,
     getEnsResolver: async () => treasury,
     waitForTransactionReceipt: async () => ({ status: "success" }),
   };
-  const wallet = { writeContract: async (request) => { sent = request; return "0xabc"; } };
-  assert.equal(await recordSettlement({ ensClient, wallet, namespace: "flashsquad.eth", receipt }), "0xabc");
-  assert.equal(sent.address, treasury);
-  const written = sent.args[0].map((data) => decodeFunctionData({ abi, data }).args);
-  assert.equal(written.length, 12);
-  const value = (role, key) => written.find(([name, k]) => name === toHex(packetToBytes(`${role}.flashsquad.eth`)) && k === key)[2];
-  assert.deepEqual(trackRecordKeys.map((key) => value("scout", key)), [receipt.transactionHash, "3", "15", "180"]);
-  assert.deepEqual(trackRecordKeys.map((key) => value("exec", key)), [receipt.transactionHash, "1", "5", "80"]);
-  await assert.rejects(recordSettlement({ ensClient, wallet, namespace: "flashsquad.eth", receipt: { ...receipt, logs: [] } }), /No PlanSettled/);
+  const wallet = { writeContract: async ({ args: [calls] }) => {
+    assert.equal(calls.length, 12);
+    for (const data of calls) {
+      const [packet, key, value] = decodeFunctionData({ abi, data }).args;
+      const name = ["scout", "risk", "exec"].map((role) => `${role}.flashsquad.eth`).find((n) => toHex(packetToBytes(n)) === packet);
+      (stored[name] ??= {})[key] = value;
+    }
+    return "0xabc";
+  } };
+  assert.equal(await recordSettlement({ ensClient, client, wallet, namespace: "flashsquad.eth", receipt: settlement(`0x${"1".repeat(64)}`, "a", 80n, 5n) }), "0xabc");
+  await recordSettlement({ ensClient, client, wallet, namespace: "flashsquad.eth", receipt: settlement(`0x${"2".repeat(64)}`, "b", 9n * 10n ** 17n, 7n * 10n ** 16n) });
+  const read = (role, chainToken) => trackRecordKeys(84532, chainToken).map((key) => stored[`${role}.flashsquad.eth`][key]);
+  assert.deepEqual(read("scout", usdc), [`0x${"b".repeat(64)}`, "3", "5", "80"]);
+  assert.deepEqual(read("scout", fixture), [`0x${"b".repeat(64)}`, "3", "70000000000000000", "900000000000000000"]);
+  assert.deepEqual(read("exec", usdc).slice(1), ["2", "5", "80"]);
+  assert.equal(stored["scout.flashsquad.eth"]["flashsquad.earned"], "35485");
+  await assert.rejects(recordSettlement({ ensClient, client, wallet, namespace: "flashsquad.eth", receipt: { ...settlement(`0x${"1".repeat(64)}`, "c", 1n, 1n), logs: [] } }), /No PlanSettled/);
 });
 
 test("a failed track-record write is reported and the next one still runs", async () => {
