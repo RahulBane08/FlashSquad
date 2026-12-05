@@ -6,6 +6,19 @@ Set `DEMO_NAME` to change the display title independently of ENS.
 
 The liquidation demo runs on a disposable Anvil chain with Uniswap v4 core, Bloxchain v2, a seeded lending position, and fixture tokens. It compares three routes, verifies a rejected Scout transaction, then executes the approved liquidation and reconciles the LP, agent and treasury payments. The [liquidation executor](src/FlashLiquidationExecutor.sol) uses the Morpho Blue liquidation interface. A separate historical Base fork verifies actual Morpho settlement and compares arbitrage routes. Both demos identify their simulation environment in the output.
 
+## Deployed contracts (Base Sepolia)
+
+| Contract | Address |
+|---|---|
+| Liquidation executor (pays Scout, Risk, Exec and Sniper) | [`0x53cd…c2d2`](https://sepolia.basescan.org/address/0x53cd1e3cf7c3bb613a7a31eba84f602de596c2d2) |
+| Bloxchain governed account | [`0xFFf7…0234`](https://sepolia.basescan.org/address/0xFFf7977538331AF5fFDDd65cA99dC6B3bc3c0234) |
+| Aave V3 adapter, strategy A (USDC debt, WETH collateral) | [`0xc56d…cdc45`](https://sepolia.basescan.org/address/0xc56d3bec7addd854e2fc34f5c51d03d44f6cdc45) |
+| Uniswap v4 PoolManager | [`0x05E7…3408`](https://sepolia.basescan.org/address/0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408) |
+| Aave V3 Pool | [`0x8bAB…aE27`](https://sepolia.basescan.org/address/0x8bAB6d1b75f19e9eD9fCe8b9BD338844fF79aE27) |
+| Earlier executor (Morpho fixture, Scout forwards Sniper's share) | [`0x27ed…f905`](https://sepolia.basescan.org/address/0x27ed5ca81808249e3061cd739b0e0a6095c0f905) |
+
+Agent names live on Ethereum Sepolia under `flashsquad.eth`: [scout](https://sepolia.app.ens.domains/scout.flashsquad.eth), [risk](https://sepolia.app.ens.domains/risk.flashsquad.eth), [exec](https://sepolia.app.ens.domains/exec.flashsquad.eth), [sniper](https://sepolia.app.ens.domains/sniper.flashsquad.eth). Gas top-ups for the agents come from the treasury's ETH.
+
 ## Run the local fixture
 
 For the browser demo, run `npm run demo:desk` and open `http://127.0.0.1:4318`. Select either recorded route, then click **Run local demo** to verify that scenario on a disposable local chain.
@@ -266,3 +279,7 @@ For an exact pre-transaction replay of a separate cbBTC liquidation with a publi
 ## Attribution
 
 Rahul Bane directed the product design, chose the sponsor integrations and LP-first payout policy, and funded the public testnet demo. Codex assisted with protocol research, contracts and tests under `src/` and `test/`, the scripts under `script/`, the demo desk, and the narrative walkthrough. The desk uses deterministic simulation and approval checks. The demo video uses synthesized narration. Uniswap v4, Bloxchain, ENS and OpenZeppelin provide upstream protocol code or SDKs.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
