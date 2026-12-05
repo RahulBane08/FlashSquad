@@ -17,6 +17,7 @@ import { createWorkersAi, routeIds } from "./scout-route-policy.mjs";
 import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.mjs";
 import { createTrackRecorder, recordSettlement, verifyAgentIdentity } from "./ens-directory.mjs";
 import { checkTopupRoles, readTopupLimits, runAgentTopup, runFundingRules } from "./agent-topup.mjs";
+import { runPayouts } from "./payout-forward.mjs";
 
 const [filename, ...flags] = process.argv.slice(2);
 const replayFlags = flags.filter((flag) => /^--at-block=\d+$/.test(flag));
@@ -101,7 +102,19 @@ if (submit) {
   // Opt-in: after each settlement the ENS owner key adds it to the agents' text records on Ethereum Sepolia.
   assert.ok(!config.ens?.trackRecord || keys.owner, "Add the ENS owner key to write the track record");
   const ensWriter = config.ens?.trackRecord && createWalletClient({ account: privateKeyToAccount(keys.owner), chain: sepolia, transport: ensTransport });
-  signer = { funding, keys, ensWriter, risk, exec, abi, feeCap, dailyLimit, scope: `${chainId}:${exec.account.address.toLowerCase()}`, outbox: openSubmissionOutbox(outboxFile) };
+  // Opt-in Option A payout: the Scout wallet forwards the winning agent's share after each final settlement.
+  let payout;
+  if (config.payout) {
+    const recipients = Object.fromEntries(Object.entries(config.payout.recipients ?? {}).map(([agent, address]) => {
+      assert.ok(["sniper"].includes(agent), `Unknown payout agent ${agent}`);
+      return [agent, getAddress(address)];
+    }));
+    assert.ok(Object.keys(recipients).length > 0 && keys.scout, "Add payout recipients and the Scout key to forward payouts");
+    const account = privateKeyToAccount(keys.scout);
+    assert.ok(![risk.account.address, exec.account.address].includes(account.address), "The Scout key must differ from Risk and Executor");
+    payout = { recipients, account };
+  }
+  signer = { payout, funding, keys, ensWriter, risk, exec, abi, feeCap, dailyLimit, scope: `${chainId}:${exec.account.address.toLowerCase()}`, outbox: openSubmissionOutbox(outboxFile) };
 }
 
 const ai = createWorkersAi();
@@ -148,6 +161,10 @@ async function recover(entry, block) {
 async function tick() {
   const block = await client.getBlock(replayBlock === null ? { blockTag: "latest" } : { blockNumber: replayBlock });
   const pending = signer?.outbox.pending(signer.scope);
+  if (signer?.payout) {
+    await runPayouts({ client, outbox: signer.outbox, report, recipients: signer.payout.recipients,
+      account: signer.payout.account, chainId: chain.id, feeCap: signer.feeCap });
+  }
   if (pending) {
     report(await recover(pending, block));
     return;
@@ -247,7 +264,7 @@ async function tick() {
     const raw = await signer.exec.signTransaction({ to: context.account, data, nonce, gas,
       maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas, type: "eip1559" });
     entry = signer.outbox.enqueue({
-      id: opportunityId(best.trade.borrower), opportunity: claimKey, claim: claimId, scope: signer.scope, raw,
+      id: opportunityId(best.trade.borrower), opportunity: claimKey, claim: claimId, winner: best.agent, scope: signer.scope, raw,
       deadline: best.trade.deadline,
       day: new Date(Number(block.timestamp) * 1_000).toISOString().slice(0, 10),
       gasCap: gas * fees.maxFeePerGas, dailyLimit: signer.dailyLimit,
