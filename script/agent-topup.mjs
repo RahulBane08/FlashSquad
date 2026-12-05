@@ -6,9 +6,16 @@ import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia, foundry } from "viem/chains";
 import { modularAbi } from "./modular-scout.mjs";
 
-const roles = ["scout", "risk", "executor"];
+const agents = ["scout", "risk", "executor"];
+const payoutRoles = [...agents, "treasury"]; // order of recipients()
 const executorAbi = parseAbi(["function recipients() view returns (address scout,address risk,address executor,address treasury)"]);
 const min = (a, b) => a < b ? a : b;
+
+// The treasury may fund an agent (it absorbs failed-attempt fees); only agents receive top-ups.
+export function checkTopupRoles(donorRole, recipientRole) {
+  assert.ok(payoutRoles.includes(donorRole) && agents.includes(recipientRole) && donorRole !== recipientRole,
+    "Donor must be an agent or the treasury; recipient must be a different agent");
+}
 
 export function planAgentTopup({ recipientBalance, donorBalance, lowBalance, targetBalance, donorFloor, maxTransfer }) {
   assert.ok([recipientBalance, donorBalance, lowBalance, targetBalance, donorFloor, maxTransfer]
@@ -26,7 +33,7 @@ async function main() {
     "Pass a top-up JSON file with optional --apply-local");
   const config = JSON.parse(await readFile(filename, "utf8"));
   const { executor, strategyId, donorRole, recipientRole, asset } = config;
-  assert.ok(roles.includes(donorRole) && roles.includes(recipientRole) && donorRole !== recipientRole, "Choose distinct agent roles");
+  checkTopupRoles(donorRole, recipientRole);
   assert.ok(asset === "payout" || asset === "native", "Choose the strategy payout token or native gas");
   assert.match(strategyId, /^0x[0-9a-f]{64}$/i, "Invalid strategy ID");
   const limits = Object.fromEntries(["lowBalance", "targetBalance", "donorFloor", "maxTransfer"].map((field) => {
@@ -47,8 +54,8 @@ async function main() {
     client.readContract({ address: executor, abi: executorAbi, functionName: "recipients", blockNumber }),
   ]);
   assert.ok(policy.version > 0n && policy.loan !== zeroAddress, "Unknown strategy");
-  const donor = getAddress(recipients[roles.indexOf(donorRole)]);
-  const recipient = getAddress(recipients[roles.indexOf(recipientRole)]);
+  const donor = getAddress(recipients[payoutRoles.indexOf(donorRole)]);
+  const recipient = getAddress(recipients[payoutRoles.indexOf(recipientRole)]);
   assert.ok(donor !== recipient && donor !== zeroAddress && recipient !== zeroAddress, "Invalid on-chain agent addresses");
   const token = asset === "payout" ? policy.loan : null;
   const balance = (address, blockNumber) => token
