@@ -65,6 +65,7 @@ test("isqrt is the floor square root", () => {
 test("the oracle price maps to the pool's sqrtPriceX96 (WETH/USDC, 18/6 decimals)", () => {
   // ETH $1317.89, USDC $0.99977405: pool price = 1318.19 USDC per WETH.
   const sqrt = oracleSqrtPriceX96({ wethUsd: 131789442406n, usdcUsd: 99977405n });
+  assert.equal(sqrt, 2876530372358388236152881n); // floor(sqrt(floor(wethUsd * 2^192 / (usdcUsd * 1e12)))), computed independently in Python
   const price = (Number(sqrt) / 2 ** 96) ** 2 * 1e12;
   assert.ok(Math.abs(price - 131789442406 / 99977405) < 1e-6, String(price));
   // A $1 ETH move changes it: the mapping reads the ETH price, not a constant.

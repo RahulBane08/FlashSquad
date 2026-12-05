@@ -48,10 +48,12 @@ const [wethUsd, usdcUsd] = await Promise.all([weth, usdc].map((asset) => client.
 const target = oracleSqrtPriceX96({ wethUsd, usdcUsd });
 const before = await readPool();
 const swap = repegSwap({ currentSqrtPriceX96: before.sqrt, targetSqrtPriceX96: target });
-// Input needed to reach the target within the active range, with 10% headroom; the limit stops it at the target anyway.
+// Input to reach the target at the current active liquidity, doubled plus a 1 USDC floor: liquidity can change at a
+// tick boundary, or be zero outside the LP range. The price limit stops the swap at the target, and exact-input
+// swaps leave any unused input with the sender, so overfunding costs nothing.
 const needed = swap && (swap.zeroForOne
   ? before.liquidity * (1n << 96n) * (before.sqrt - target) / before.sqrt / target
-  : before.liquidity * (target - before.sqrt) / (1n << 96n)) * 11n / 10n;
+  : before.liquidity * (target - before.sqrt) / (1n << 96n)) * 2n + 1_000_000n;
 const report = { mode: send ? "sent" : "dry-run", pool: priceOf(before.sqrt).toFixed(2), oracle: (Number(wethUsd) / Number(usdcUsd)).toFixed(2),
   gapBps: Math.round((priceOf(before.sqrt) / (Number(wethUsd) / Number(usdcUsd)) - 1) * 10_000),
   swap: swap ? { side: swap.zeroForOne ? "sell WETH" : "buy WETH with USDC", input: String(needed) } : null };
@@ -64,19 +66,52 @@ if (send && swap) {
     assert.equal(receipt.status, "success", hash);
     return receipt;
   };
-  if (!state.router || !(await client.getCode({ address: state.router }))) {
-    state.router = (await tx({ abi: router.abi, bytecode: router.bytecode.object, args: [manager] })).contractAddress;
+  // One router per PoolManager: a router bound to another manager would swap in the wrong pool.
+  state.routers ??= {};
+  // Earlier runs saved one router as state.router; the manager check below still guards it.
+  if (state.router && !Object.keys(state.routers).length) state.routers[manager.toLowerCase()] = state.router;
+  let swapRouter = state.routers[manager.toLowerCase()];
+  if (!swapRouter || !(await client.getCode({ address: swapRouter }))) {
+    swapRouter = (await tx({ abi: router.abi, bytecode: router.bytecode.object, args: [manager] })).contractAddress;
+    state.routers[manager.toLowerCase()] = swapRouter;
     writeFileSync(stateFile, JSON.stringify(state, null, 2), { mode: 0o600 });
   }
-  const held = await client.readContract({ address: usdc, abi: erc20Abi, functionName: "balanceOf", args: [owner.account.address] });
+  assert.equal(getAddress(await client.readContract({ address: swapRouter, abi: parseAbi(["function manager() view returns (address)"]), functionName: "manager" })),
+    getAddress(manager), "Swap router is bound to another PoolManager");
+  // USDC sources, cheapest first: borrower A keeps the USDC it borrows each round (it is liquidated, never repaid),
+  // then the faucet, which has a mint timelock. With the faucet locked, the swap runs on what is held and the
+  // pegged check below says whether that was enough.
+  const usdcOf = (address) => client.readContract({ address: usdc, abi: erc20Abi, functionName: "balanceOf", args: [address] });
+  let held = await usdcOf(owner.account.address);
   if (held < needed) {
-    await tx({ address: faucet, abi: parseAbi(["function mint(address token,address to,uint256 amount) returns (uint256)"]),
-      functionName: "mint", args: [usdc, owner.account.address, needed - held] });
+    const borrower = createWalletClient({ account: privateKeyToAccount(JSON.parse(readFileSync(`${home}/.flashsquad/aave-borrowers.json`, "utf8")).A),
+      chain: baseSepolia, transport });
+    const spare = await usdcOf(borrower.account.address);
+    const take = spare < needed - held ? spare : needed - held;
+    if (take > 0n) {
+      const hash = await borrower.writeContract({ address: usdc, abi: erc20Abi, functionName: "transfer", args: [owner.account.address, take] });
+      assert.equal((await client.waitForTransactionReceipt({ hash, timeout: 180_000 })).status, "success", hash);
+      held += take;
+    }
   }
-  await tx({ address: usdc, abi: erc20Abi, functionName: "approve", args: [state.router, needed] });
-  const receipt = await tx({ address: state.router, abi: router.abi, functionName: "swap", args: [salePool,
-    { zeroForOne: false, amountSpecified: -needed, sqrtPriceLimitX96: swap.sqrtPriceLimitX96 }, { takeClaims: false, settleUsingBurn: false }, "0x"] });
+  if (held < needed) {
+    try {
+      await tx({ address: faucet, abi: parseAbi(["function mint(address token,address to,uint256 amount) returns (uint256)"]),
+        functionName: "mint", args: [usdc, owner.account.address, needed - held] });
+      held = needed;
+    } catch (error) {
+      assert.ok(held > 0n, `No USDC to re-peg with and the faucet refused: ${error.shortMessage ?? error.message}`);
+      report.faucet = `refused (${error.shortMessage ?? error.message}); swapping the ${held} held`;
+    }
+  }
+  const budget = held < needed ? held : needed;
+  await tx({ address: usdc, abi: erc20Abi, functionName: "approve", args: [swapRouter, budget] });
+  const receipt = await tx({ address: swapRouter, abi: router.abi, functionName: "swap", args: [salePool,
+    { zeroForOne: false, amountSpecified: -budget, sqrtPriceLimitX96: swap.sqrtPriceLimitX96 }, { takeClaims: false, settleUsingBurn: false }, "0x"] });
   const after = await readPool();
-  Object.assign(report, { hash: receipt.transactionHash, poolAfter: priceOf(after.sqrt).toFixed(2), router: state.router });
+  Object.assign(report, { hash: receipt.transactionHash, poolAfter: priceOf(after.sqrt).toFixed(2), router: swapRouter,
+    pegged: after.sqrt === target, activeLiquidity: String(after.liquidity) });
 }
 console.log(JSON.stringify(report, null, 2));
+// A swap that ran out of input before the oracle price is a failure to rerun, not a success.
+if (report.pegged === false) process.exit(1);
