@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, parseAbi, toHex } from "viem";
+import { packetToBytes } from "viem/ens";
+import { recordPayout, recordSettlement, traceSettlement, verifyAgentIdentity } from "../script/ens-directory.mjs";
+
+const address = (digit) => `0x${digit.repeat(40)}`;
+const [scout, risk, exec, treasury, sniper, executor, usdc] = ["1", "2", "3", "4", "5", "e", "7"].map(address);
+const namespace = "flashsquad.eth";
+const settlementHash = `0x${"a".repeat(64)}`;
+const forwardHash = `0x${"f".repeat(64)}`;
+const abi = parseAbi([
+  "event PlanSettled(bytes32 indexed strategyId,uint64 version,address indexed borrower,uint256 principal,uint256 debt,uint256 donation,uint256 netSurplus,uint256 costReserve,uint256 eachAgent,uint256 treasuryPayout)",
+  "event Transfer(address indexed from,address indexed to,uint256 value)",
+  "function setText(bytes name,string key,string value)", "function multicall(bytes[] data) returns(bytes[])",
+]);
+const encodeLog = (eventName, args, at) => {
+  const event = abi.find((item) => item.name === eventName);
+  const data = event.inputs.filter((input) => !input.indexed);
+  return { address: at, topics: encodeEventTopics({ abi, eventName, args }), data: encodeAbiParameters(data, data.map((input) => args[input.name])) };
+};
+const settledReceipt = { status: "success", transactionHash: settlementHash, blockNumber: 9n, logs: [encodeLog("PlanSettled", {
+  strategyId: `0x${"1".repeat(64)}`, version: 1n, borrower: address("b"), principal: 1n, debt: 1n, donation: 80n, netSurplus: 1n,
+  costReserve: 0n, eachAgent: 5n, treasuryPayout: 2n }, executor)] };
+const names = ["scout", "risk", "exec", "sniper"].map((role) => `${role}.${namespace}`);
+
+function ens(addresses) {
+  const stored = {};
+  const writes = [];
+  const ensClient = {
+    getBlockNumber: async () => 7n,
+    getEnsAddress: async ({ name }) => addresses[name.split(".")[0]] ?? null,
+    getEnsText: async ({ name, key }) => stored[name]?.[key] ?? null,
+    getEnsResolver: async () => treasury,
+    waitForTransactionReceipt: async () => ({ status: "success" }),
+  };
+  const wallet = { writeContract: async ({ args: [calls] }) => {
+    writes.push(calls.length);
+    for (const data of calls) {
+      const [packet, key, value] = decodeFunctionData({ abi, data }).args;
+      const name = names.find((candidate) => toHex(packetToBytes(candidate)) === packet);
+      (stored[name] ??= {})[key] = value;
+    }
+    return `0x${String(writes.length).padStart(64, "0")}`;
+  } };
+  return { ensClient, wallet, stored, writes };
+}
+const chainClient = (receipts, paidScout = scout) => ({
+  getChainId: async () => 84532,
+  getTransactionReceipt: async ({ hash }) => receipts[hash],
+  readContract: async ({ functionName, blockNumber }) => {
+    assert.equal(blockNumber, 9n);
+    return { strategy: { loan: usdc }, recipients: [paidScout, risk, exec, treasury] }[functionName];
+  },
+});
+
+test("Sniper is discoverable by ENS but outside the executor-paid identity check", async () => {
+  const client = { readContract: async () => [scout, risk, exec, treasury] };
+  const without = await verifyAgentIdentity({ ensClient: ens({ scout, risk, exec }).ensClient, client, executor, namespace });
+  assert.deepEqual([without.sniper.name, without.sniper.address], ["sniper.flashsquad.eth", null]);
+  const withSniper = await verifyAgentIdentity({ ensClient: ens({ scout, risk, exec, sniper }).ensClient, client, executor, namespace });
+  assert.equal(withSniper.sniper.address, sniper);
+});
+
+test("a settlement names its winner in ENS, and a Sniper win is credited on the Sniper's name only if it resolves", async () => {
+  const { ensClient, wallet, stored, writes } = ens({ scout, risk, exec, sniper });
+  const client = chainClient({});
+  await recordSettlement({ ensClient, client, wallet, namespace, receipt: settledReceipt, winner: "sniper" });
+  assert.deepEqual(writes, [15]); // 12 paid-role totals + winner record + Sniper's last win and count
+  assert.equal(stored["scout.flashsquad.eth"][`flashsquad.winner:84532:${settlementHash}`], "sniper");
+  assert.deepEqual([stored["sniper.flashsquad.eth"]["flashsquad.last-win"], stored["sniper.flashsquad.eth"]["flashsquad.wins"]],
+    [settlementHash, "1"]);
+  assert.equal(Object.keys(stored["sniper.flashsquad.eth"]).some((key) => key.startsWith("flashsquad.earned")), false);
+  assert.equal(stored["scout.flashsquad.eth"]["flashsquad.wins"], undefined);
+  await recordSettlement({ ensClient, client, wallet, namespace, receipt: settledReceipt, winner: "baseline" });
+  assert.deepEqual([stored["scout.flashsquad.eth"]["flashsquad.wins"], stored["scout.flashsquad.eth"][`flashsquad.winner:84532:${settlementHash}`]],
+    ["1", "baseline"]);
+  await recordSettlement({ ensClient, client, wallet, namespace, receipt: settledReceipt, winner: "agent" });
+  assert.equal(stored["scout.flashsquad.eth"]["flashsquad.wins"], "2"); // any non-Sniper winner is credited to Scout
+  await recordSettlement({ ensClient, client, wallet, namespace, receipt: settledReceipt });
+  assert.equal(writes.at(-1), 12); // no winner known: the original track record only
+
+  const unresolved = ens({ scout, risk, exec });
+  await recordSettlement({ ...unresolved, client, namespace, receipt: settledReceipt, winner: "sniper" });
+  assert.deepEqual(unresolved.writes, [13]);
+  assert.equal(unresolved.stored["sniper.flashsquad.eth"], undefined);
+});
+
+test("a paid forward is recorded on the Sniper's name and totals accumulate per chain and token", async () => {
+  const { ensClient, wallet, stored } = ens({ scout, risk, exec, sniper });
+  const payout = { settlement: settlementHash, hash: forwardHash, token: usdc, amount: "5" };
+  await recordPayout({ ensClient, wallet, namespace, chainId: 84532, payout });
+  await recordPayout({ ensClient, wallet, namespace, chainId: 84532, payout: { ...payout, settlement: `0x${"c".repeat(64)}`, amount: "7" } });
+  assert.equal(stored["sniper.flashsquad.eth"][`flashsquad.payout:84532:${settlementHash}`], forwardHash);
+  assert.equal(stored["sniper.flashsquad.eth"][`flashsquad.received:84532:${usdc}`], "12");
+  assert.equal(stored["scout.flashsquad.eth"][`flashsquad.forwarded:84532:${usdc}`], "12");
+});
+
+test("a trace verifies the winner and follows a Sniper payout to the exact transfer", async () => {
+  const forward = (value, to = sniper, from = scout) => ({ status: "success", logs: [encodeLog("Transfer", { from, to, value }, usdc)] });
+  const setup = async (winner, receipts, paidScout) => {
+    const { ensClient, wallet } = ens({ scout, risk, exec, sniper });
+    await recordSettlement({ ensClient, client: chainClient({}), wallet, namespace, receipt: settledReceipt, winner });
+    if (winner === "sniper") await recordPayout({ ensClient, wallet, namespace, chainId: 84532,
+      payout: { settlement: settlementHash, hash: forwardHash, token: usdc, amount: "5" } });
+    return traceSettlement({ ensClient, namespace, settlement: settlementHash,
+      client: chainClient({ [settlementHash]: settledReceipt, ...receipts }, paidScout) });
+  };
+  const good = await setup("sniper", { [forwardHash]: forward(5n) });
+  assert.deepEqual([good.winner, good.scoutPaid, good.payout, good.verified, good.eachAgent],
+    ["sniper", true, { hash: forwardHash, verified: true }, true, 5n]);
+  assert.equal(good.agents.sniper.address, sniper);
+  assert.equal((await setup("sniper", { [forwardHash]: forward(4n) })).verified, false);
+  assert.equal((await setup("sniper", { [forwardHash]: forward(5n, address("9")) })).verified, false);
+  assert.equal((await setup("sniper", { [forwardHash]: forward(5n) }, address("9"))).verified, false);
+  // The executor paid a Scout other than the ENS one: an exact forward from it still does not verify.
+  const impostor = await setup("sniper", { [forwardHash]: forward(5n, sniper, address("9")) }, address("9"));
+  assert.deepEqual([impostor.payout.verified, impostor.scoutPaid, impostor.verified], [true, false, false]);
+  assert.equal((await setup("sniper", { [forwardHash]: { ...forward(5n), status: "reverted" } })).verified, false);
+  const baseline = await setup("baseline", {});
+  assert.deepEqual([baseline.winner, baseline.verified, baseline.payout], ["baseline", true, undefined]);
+  assert.equal((await setup(undefined, {})).verified, false); // no winner recorded
+});

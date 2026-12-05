@@ -6,7 +6,10 @@ export const agentRoles = Object.freeze({
   scout: "Compares liquidation routes on the same starting state.",
   risk: "Reviews the selected route and signs its minimum surplus.",
   exec: "Submits the signed liquidation through a governed account.",
+  sniper: "Sizes an extra arbitrage leg from the pool gap; Scout forwards its share when that leg wins.",
 });
+// The roles the executor pays on-chain. Sniper is paid by Scout's forward instead.
+export const paidRoles = Object.freeze(["scout", "risk", "exec"]);
 
 export async function resolveAgentDirectory(client, namespace) {
   const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
@@ -30,7 +33,7 @@ export async function verifyAgentIdentity({ ensClient, client, executor, namespa
     client.readContract({ address: executor, abi: recipientsAbi, functionName: "recipients" }),
   ]);
   const paid = { scout, risk, exec };
-  for (const role of Object.keys(agentRoles)) {
+  for (const role of paidRoles) {
     const { name, address } = directory[role];
     if (!address || getAddress(address) !== getAddress(paid[role])) {
       throw new Error(`${name} resolves to ${address ?? "nothing"}, but the executor pays ${role} at ${paid[role]}`);
@@ -47,16 +50,25 @@ const resolverAbi = parseAbi(["function setText(bytes name,string key,string val
 export const trackRecordKeys = (chainId, token) => ["flashsquad.last-settlement", "flashsquad.settlements",
   `flashsquad.earned:${chainId}:${token.toLowerCase()}`, `flashsquad.lp-donated:${chainId}:${token.toLowerCase()}`];
 
-// Adds one settlement to each agent's ENS track record. Totals are read back from ENS, so a missed write is not retried.
-export async function recordSettlement({ ensClient, wallet, namespace, receipt, client }) {
+export const winnerKey = (chainId, settlement) => `flashsquad.winner:${chainId}:${settlement.toLowerCase()}`;
+export const payoutKey = (chainId, settlement) => `flashsquad.payout:${chainId}:${settlement.toLowerCase()}`;
+const setText = (name, key, value) => encodeFunctionData({
+  abi: resolverAbi, functionName: "setText", args: [toHex(packetToBytes(name)), key, String(value)] });
+const total = (text) => /^\d+$/.test(text ?? "") ? BigInt(text) : 0n;
+// The agent credited with a win: the deterministic baseline is Scout's own path.
+const creditedRole = (winner) => (winner === "sniper" ? "sniper" : "scout");
+
+// Adds one settlement to each paid agent's ENS track record and, when the winner is known, names it: the settlement's
+// winner record on Scout's name, and a win on the credited agent's name. Totals are read back from ENS, so a missed write
+// is not retried. A Sniper win is written on sniper.<namespace> only if that name resolves.
+export async function recordSettlement({ ensClient, wallet, namespace, receipt, client, winner }) {
   const [settled] = parseEventLogs({ abi: settledAbi, eventName: "PlanSettled", logs: receipt.logs });
   if (!settled) throw new Error("No PlanSettled event in the settlement receipt");
   const { eachAgent, donation, strategyId } = settled.args;
   const [chainId, { loan }] = await Promise.all([client.getChainId(), client.readContract({ address: settled.address,
     abi: modularAbi, functionName: "strategy", args: [strategyId], blockNumber: receipt.blockNumber })]);
   const keys = trackRecordKeys(chainId, loan);
-  const total = (text) => /^\d+$/.test(text ?? "") ? BigInt(text) : 0n;
-  const calls = await Promise.all(Object.keys(agentRoles).map(async (role) => {
+  const calls = await Promise.all(paidRoles.map(async (role) => {
     const name = normalize(`${role}.${namespace}`);
     const [, count, earned, donated] = await Promise.all(keys.map((key) => ensClient.getEnsText({ name, key })));
     const values = [receipt.transactionHash, total(count) + 1n, total(earned) + eachAgent, total(donated) + donation];
@@ -64,11 +76,69 @@ export async function recordSettlement({ ensClient, wallet, namespace, receipt, 
       abi: resolverAbi, functionName: "setText", args: [toHex(packetToBytes(name)), key, String(values[index])],
     }));
   }));
+  if (winner) {
+    const scoutName = normalize(`scout.${namespace}`);
+    const credited = normalize(`${creditedRole(winner)}.${namespace}`);
+    const discoverable = creditedRole(winner) === "scout" || await ensClient.getEnsAddress({ name: credited });
+    calls.push([setText(scoutName, winnerKey(chainId, receipt.transactionHash), winner)]);
+    if (discoverable) {
+      const wins = await ensClient.getEnsText({ name: credited, key: "flashsquad.wins" });
+      calls.push([setText(credited, "flashsquad.last-win", receipt.transactionHash), setText(credited, "flashsquad.wins", total(wins) + 1n)]);
+    }
+  }
+  return writeRecords({ ensClient, wallet, namespace, calls: calls.flat() });
+}
+
+async function writeRecords({ ensClient, wallet, namespace, calls }) {
   const resolver = await ensClient.getEnsResolver({ name: normalize(`scout.${namespace}`) });
-  const hash = await wallet.writeContract({ address: resolver, abi: resolverAbi, functionName: "multicall", args: [calls.flat()] });
+  const hash = await wallet.writeContract({ address: resolver, abi: resolverAbi, functionName: "multicall", args: [calls] });
   const written = await ensClient.waitForTransactionReceipt({ hash, timeout: 180_000 });
   if (written.status !== "success") throw new Error(`ENS track-record write reverted (${hash})`);
   return hash;
+}
+
+// Records a paid forward: its transaction on the Sniper's name (keyed by the settlement), the amount Sniper received,
+// and the amount Scout forwarded, both per chain and payout token.
+export async function recordPayout({ ensClient, wallet, namespace, chainId, payout }) {
+  const sniper = normalize(`sniper.${namespace}`);
+  const scout = normalize(`scout.${namespace}`);
+  const token = payout.token.toLowerCase();
+  const [received, forwarded] = await Promise.all([
+    ensClient.getEnsText({ name: sniper, key: `flashsquad.received:${chainId}:${token}` }),
+    ensClient.getEnsText({ name: scout, key: `flashsquad.forwarded:${chainId}:${token}` }),
+  ]);
+  return writeRecords({ ensClient, wallet, namespace, calls: [
+    setText(sniper, payoutKey(chainId, payout.settlement), payout.hash),
+    setText(sniper, `flashsquad.received:${chainId}:${token}`, total(received) + BigInt(payout.amount)),
+    setText(scout, `flashsquad.forwarded:${chainId}:${token}`, total(forwarded) + BigInt(payout.amount)),
+  ] });
+}
+
+const transferAbi = parseAbi(["event Transfer(address indexed from,address indexed to,uint256 value)"]);
+
+
+// Traces one settlement from public data: both agents' ENS names, the winner named in ENS, that the executor paid the
+// ENS Scout address, and for a Sniper win that the forward recorded in ENS moved exactly eachAgent from Scout to Sniper.
+export async function traceSettlement({ ensClient, client, namespace, settlement }) {
+  const [directory, chainId, receipt] = await Promise.all([resolveAgentDirectory(ensClient, namespace), client.getChainId(),
+    client.getTransactionReceipt({ hash: settlement })]);
+  const [settled] = parseEventLogs({ abi: settledAbi, eventName: "PlanSettled", logs: receipt.logs });
+  if (receipt.status !== "success" || !settled) throw new Error("The transaction is not a successful settlement");
+  const [{ loan }, [paidScout]] = await Promise.all([
+    client.readContract({ address: settled.address, abi: modularAbi, functionName: "strategy", args: [settled.args.strategyId], blockNumber: receipt.blockNumber }),
+    client.readContract({ address: settled.address, abi: recipientsAbi, functionName: "recipients", blockNumber: receipt.blockNumber }),
+  ]);
+  const winner = await ensClient.getEnsText({ name: directory.scout.name, key: winnerKey(chainId, settlement) });
+  const scoutPaid = Boolean(directory.scout.address) && getAddress(directory.scout.address) === getAddress(paidScout);
+  const trace = { settlement, chainId, winner, agents: directory, eachAgent: settled.args.eachAgent, token: loan, scoutPaid };
+  if (winner !== "sniper") return { ...trace, verified: Boolean(winner) && scoutPaid };
+  const forward = directory.sniper.address && await ensClient.getEnsText({ name: directory.sniper.name, key: payoutKey(chainId, settlement) });
+  if (!forward) return { ...trace, verified: false, payout: null };
+  const paid = await client.getTransactionReceipt({ hash: forward });
+  const moved = paid.status === "success" && parseEventLogs({ abi: transferAbi, eventName: "Transfer",
+    logs: paid.logs.filter((log) => getAddress(log.address) === getAddress(loan)) }).some(({ args }) =>
+    args.from === getAddress(paidScout) && args.to === getAddress(directory.sniper.address) && args.value === settled.args.eachAgent);
+  return { ...trace, payout: { hash: forward, verified: moved }, verified: scoutPaid && moved };
 }
 
 // Runs writes one at a time without making the caller wait; a failed write is reported, never thrown.

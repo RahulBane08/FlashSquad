@@ -15,7 +15,7 @@ import { createBackgroundAgent, createScoutPriorityPolicy, createSniperPolicy, p
   sniperHints, sniperInputKey } from "./swarm.mjs";
 import { createWorkersAi, routeIds } from "./scout-route-policy.mjs";
 import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.mjs";
-import { createTrackRecorder, recordSettlement, verifyAgentIdentity } from "./ens-directory.mjs";
+import { createTrackRecorder, recordPayout, recordSettlement, verifyAgentIdentity } from "./ens-directory.mjs";
 import { checkTopupRoles, readTopupLimits, runAgentTopup, runFundingRules } from "./agent-topup.mjs";
 import { runPayouts } from "./payout-forward.mjs";
 
@@ -53,12 +53,13 @@ const chain = chainId === baseSepolia.id ? baseSepolia : chainId === foundry.id 
 assert.ok(chain, "Use Base Sepolia or loopback Anvil");
 if (aave) assert.equal(chainId, baseSepolia.id, "Aave requires Base Sepolia or a fork of Base Sepolia");
 let ensClient;
+let agentDirectory;
 const ensTransport = http(process.env.SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com", { timeout: 20_000 });
 if (config.ens) {
   // Opt-in: the agents' ENS names on Ethereum Sepolia must name the addresses this executor pays.
   ensClient = createPublicClient({ chain: sepolia, transport: ensTransport });
   assert.equal(await ensClient.getChainId(), sepolia.id, "ENS identity check requires an Ethereum Sepolia RPC");
-  await verifyAgentIdentity({ ensClient, client, executor, namespace: config.ens.namespace });
+  agentDirectory = await verifyAgentIdentity({ ensClient, client, executor, namespace: config.ens.namespace });
 }
 
 function amount(config, field) {
@@ -112,6 +113,12 @@ if (submit) {
     assert.ok(Object.keys(recipients).length > 0 && keys.scout, "Add payout recipients and the Scout key to forward payouts");
     const account = privateKeyToAccount(keys.scout);
     assert.ok(![risk.account.address, exec.account.address].includes(account.address), "The Scout key must differ from Risk and Executor");
+    // With ENS on, Sniper is paid only at the address its ENS name resolves to.
+    if (agentDirectory && recipients.sniper) {
+      const found = agentDirectory.sniper?.address;
+      assert.ok(found && getAddress(found) === recipients.sniper,
+        `${agentDirectory.sniper?.name ?? "sniper"} resolves to ${found ?? "nothing"}, but payouts go to ${recipients.sniper}`);
+    }
     payout = { recipients, account };
   }
   signer = { payout, funding, keys, ensWriter, risk, exec, abi, feeCap, dailyLimit, scope: `${chainId}:${exec.account.address.toLowerCase()}`, outbox: openSubmissionOutbox(outboxFile) };
@@ -135,9 +142,15 @@ let last;
 let stopping = false;
 for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => { stopping = true; });
 
-const recordTrack = signer?.ensWriter && createTrackRecorder(
-  async (hash) => recordSettlement({ ensClient, client, wallet: signer.ensWriter, namespace: config.ens.namespace,
-    receipt: await client.getTransactionReceipt({ hash }) }), report);
+// One queue for every ENS write, so the owner wallet never sends two at once.
+const recordTrack = signer?.ensWriter && createTrackRecorder(async ({ kind, hash }) => {
+  const namespace = config.ens.namespace;
+  if (kind === "payout") {
+    return recordPayout({ ensClient, wallet: signer.ensWriter, namespace, chainId, payout: signer.outbox.payoutOf(hash) });
+  }
+  return recordSettlement({ ensClient, client, wallet: signer.ensWriter, namespace, winner: signer.outbox.payoutOf(hash)?.agent,
+    receipt: await client.getTransactionReceipt({ hash }) });
+}, report);
 
 async function recover(entry, block) {
   const outcome = await reconcileSubmission({
@@ -154,7 +167,7 @@ async function recover(entry, block) {
     },
   });
   // Best-effort and not awaited: the settlement is already final in the outbox.
-  if (outcome.status === "SETTLED" && recordTrack) recordTrack(outcome.hash);
+  if (outcome.status === "SETTLED" && recordTrack) recordTrack({ kind: "settlement", hash: outcome.hash });
   return outcome;
 }
 
@@ -162,7 +175,11 @@ async function tick() {
   const block = await client.getBlock(replayBlock === null ? { blockTag: "latest" } : { blockNumber: replayBlock });
   const pending = signer?.outbox.pending(signer.scope);
   if (signer?.payout) {
-    await runPayouts({ client, outbox: signer.outbox, report, recipients: signer.payout.recipients,
+    await runPayouts({ client, outbox: signer.outbox, recipients: signer.payout.recipients,
+      report: (value) => {
+        report(value);
+        if (value.status === "PAYOUT_PAID" && recordTrack) recordTrack({ kind: "payout", hash: value.settlement });
+      },
       account: signer.payout.account, chainId: chain.id, feeCap: signer.feeCap });
   }
   if (pending) {

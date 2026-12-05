@@ -9,7 +9,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
 import { normalize, packetToBytes } from "viem/ens";
-import { agentRoles as roles, resolveAgentDirectory } from "./ens-directory.mjs";
+import { agentRoles as roles, resolveAgentDirectory, traceSettlement } from "./ens-directory.mjs";
 
 const registrar = "0xf633e7fc17e2bbe0d0965d18ec1821dcb754a3d3";
 const resolverFactory = "0xda70306c98e97ece36f997a21368e53298572991";
@@ -49,7 +49,8 @@ async function provision() {
   assert.ok(keyPath && (statSync(keyPath).mode & 0o077) === 0, "An owner-only test key file is required");
   const keys = JSON.parse(readFileSync(keyPath, "utf8"));
   const owner = privateKeyToAccount(keys.owner);
-  const recipients = Object.fromEntries(Object.keys(roles).map(role => [
+  // Sniper gets a name once its key is in the file.
+  const recipients = Object.fromEntries(Object.keys(roles).filter((role) => role !== "sniper" || keys.sniper).map(role => [
     role, privateKeyToAccount(keys[role === "exec" ? "executor" : role]).address,
   ]));
   const home = new URL(process.env.FLASHSQUAD_DEMO_URL);
@@ -65,7 +66,7 @@ async function provision() {
   }
   const encode = (functionName, args) => encodeFunctionData({ abi: resolverAbi, functionName, args });
   const record = (name, key, value) => encode("setText", [toHex(packetToBytes(name)), key, value]);
-  const values = Object.entries(roles).map(([role, context]) => {
+  const values = Object.entries(roles).filter(([role]) => recipients[role]).map(([role, context]) => {
     const name = normalize(`${role}.${namespace}`);
     const endpoint = new URL(home);
     endpoint.hash = role;
@@ -142,5 +143,15 @@ async function provision() {
 }
 
 assert.equal(await client.getChainId(), sepolia.id, "ENS setup requires Ethereum Sepolia");
-const result = process.env.ENS_PUBLISH === "1" ? await provision() : await resolveAgentDirectory(client, namespace);
-console.log(JSON.stringify({ namespace, agents: result }, null, 2));
+// Read-only: `--trace <settlement hash>` traces one Base Sepolia settlement to its winner and payout.
+const traceAt = process.argv.indexOf("--trace");
+if (traceAt !== -1) {
+  const settlement = process.argv[traceAt + 1];
+  assert.match(settlement ?? "", /^0x[0-9a-f]{64}$/i, "Pass --trace <settlement transaction hash>");
+  const base = createPublicClient({ transport: http(process.env.BASE_SEPOLIA_RPC_URL ?? "https://sepolia.base.org", { timeout: 20_000 }) });
+  const trace = await traceSettlement({ ensClient: client, client: base, namespace, settlement });
+  console.log(JSON.stringify(trace, (_, value) => (typeof value === "bigint" ? String(value) : value), 2));
+} else {
+  const result = process.env.ENS_PUBLISH === "1" ? await provision() : await resolveAgentDirectory(client, namespace);
+  console.log(JSON.stringify({ namespace, agents: result }, null, 2));
+}
