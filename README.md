@@ -78,6 +78,10 @@ DEMO_STRATEGY=modular DEMO_LIQUIDATION_SKEW=1 npm run demo:local
 
 The harness checks a successful configuration update, an unauthorized configuration attempt, a stale signed plan that fails, and an authorized settlement that leaves the adapter and executor with zero fixture inventory. The older local modes and recorded receipts use the original executor. New modular quote proposals in this harness use deterministic simulation.
 
+The modular executor also settled on Base Sepolia after a governed change to 80/15/5. The pool received 140.15 demo USDC. The old signed version failed, Executor's attempt to change the split reverted, and Scout's attempt to submit the fresh signed plan reverted. Verify this fixture with `FLASHSQUAD_ENS_NAMESPACE=flashsquad.eth npm run verify:receipt -- --modular`. [Split change](https://sepolia.basescan.org/tx/0xae97a85912af05c7fe05ef32221dc0b13de0868277cb4ff5f7d685000b2ca84b) · [Stale plan](https://sepolia.basescan.org/tx/0x0c3fa4c5151d9c52660114cd03c6bcd71389a8f93e2c6369a40655e696f7c141) · [Settlement](https://sepolia.basescan.org/tx/0x8a3808fb8613b6dfd6d8a6f0980543dcb267bcd077f973a5daf9187eb2b42128)
+
+The Aave V3 adapter requests underlying collateral and uses actual balance changes to measure partial repayment. A local pool fixture verifies registration and settlement through the same executor. It does not demonstrate a public Aave market. [Aave V3 Pool reference](https://aave.com/docs/aave-v3/smart-contracts/pool?language=en)
+
 ## Public testnet demonstration
 
 The Base Sepolia demo liquidated a seeded position, ran the selected route through Bloxchain, and donated 126.13 demo USDC to the v4 pool. The same account rejected Scout's unauthorized submission. [Governed account](https://sepolia.basescan.org/address/0x470982F9D4D767D156a865aeE57DADE430Dc6545) · [Accepted liquidation](https://sepolia.basescan.org/tx/0x774fc4466097400a3d5d19a803d59e8f5c2d05e73f9c919b4e18c2319408b746) · [Rejected submission](https://sepolia.basescan.org/tx/0x53877259ad4ddb1cd65ec6d45a66ab5dc89a271864f568e783404d9218dcaf13)

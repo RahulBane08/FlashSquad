@@ -14,6 +14,7 @@ import {FixtureToken} from "../src/FixtureToken.sol";
 import {FixtureLender} from "../src/FixtureLender.sol";
 import {FlashLiquidationExecutor, LiquidationMarket} from "../src/FlashLiquidationExecutor.sol";
 import {MorphoLiquidationAdapter} from "../src/LiquidationAdapter.sol";
+import {AaveV3LiquidationAdapter, IAaveV3LiquidationPool} from "../src/AaveV3LiquidationAdapter.sol";
 import {ModularLiquidationExecutor} from "../src/ModularLiquidationExecutor.sol";
 
 contract ModularLiquidationExecutorTest is Test {
@@ -151,6 +152,31 @@ contract ModularLiquidationExecutorTest is Test {
         desk.executePlan(plan);
     }
 
+    function testAddsAaveAdapterWithoutChangingTheExecutor() public {
+        AavePoolFixture pool = new AavePoolFixture(loan, collateral, BORROWER);
+        AaveV3LiquidationAdapter aave = new AaveV3LiquidationAdapter(address(desk), pool, loan, collateral);
+        collateral.transfer(address(pool), SEIZED);
+        bytes32 id = keccak256("Aave");
+        vm.startPrank(GOVERNED);
+        desk.registerStrategy(id, aave, sale);
+        desk.setPoolPermission(id, sale, true);
+        vm.stopPrank();
+        ModularLiquidationExecutor.Plan memory plan = _plan(id, 1);
+        // The pool repays only its configured debt even when the requested amount is higher.
+        plan.liquidationAmount = DEBT + 10 ether;
+        vm.prank(GOVERNED);
+        ModularLiquidationExecutor.Settlement memory result = desk.executePlan(plan);
+        assertEq(result.debt, DEBT);
+        assertEq(result.collateral, SEIZED);
+        assertEq(result.donation, result.netSurplus * 72 / 100);
+        assertEq(loan.balanceOf(address(pool)), DEBT);
+        assertEq(loan.balanceOf(address(desk)), 0);
+        assertEq(loan.balanceOf(address(aave)), 0);
+        assertEq(collateral.balanceOf(address(aave)), 0);
+        assertEq(loan.allowance(address(aave), address(pool)), 0);
+        assertEq(lender.debt(), DEBT);
+    }
+
     function testDoesNotSpendExistingExecutorBalances() public {
         loan.transfer(address(desk), 100 ether);
         collateral.transfer(address(desk), 200 ether);
@@ -200,5 +226,30 @@ contract ModularLiquidationExecutorTest is Test {
         assertEq(collateral.balanceOf(address(adapter)), 0);
         assertEq(loan.allowance(address(desk), address(adapter)), 0);
         assertEq(loan.allowance(address(adapter), address(lender)), 0);
+    }
+}
+
+contract AavePoolFixture is IAaveV3LiquidationPool {
+    FixtureToken private immutable loan;
+    FixtureToken private immutable collateral;
+    address private immutable borrower;
+
+    constructor(FixtureToken loanToken, FixtureToken collateralToken, address account) {
+        loan = loanToken;
+        collateral = collateralToken;
+        borrower = account;
+    }
+
+    function liquidationCall(
+        address collateralAsset,
+        address debtAsset,
+        address account,
+        uint256 amount,
+        bool receiveAToken
+    ) external {
+        require(collateralAsset == address(collateral) && debtAsset == address(loan) && borrower == account);
+        require(amount >= 1000 ether && !receiveAToken);
+        require(loan.transferFrom(msg.sender, address(this), 1000 ether));
+        require(collateral.transfer(msg.sender, 1200 ether));
     }
 }

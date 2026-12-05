@@ -1,0 +1,47 @@
+{
+  "name": "FlashSquad",
+  "environment": "base-sepolia",
+  "chainId": 84532,
+  "market": "seeded test fixture",
+  "strategy": "LIQUIDATION_ALONE",
+  "governedAccount": "0xC61d8109327A041d0a815432B4B5360aE9034303",
+  "executor": "0xd06f629d96c34e3dbcf05afdbe2119713c5f115d",
+  "adapter": "0xefb20fdc5811c104726d405c829aaf8ea2539bef",
+  "lender": "0x3b1fae16714a9b2c661c68d6b89cd4aa200efa58",
+  "manager": "0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408",
+  "strategyId": "0x8521e6f46ff54c271b07914de5a0f0dfac4002564e9813c84dda0ad0571561e5",
+  "surplusSplit": {
+    "lpBps": 8000,
+    "agentsBps": 1500,
+    "treasuryBps": 500
+  },
+  "policyVersion": "4",
+  "configured": "0xae97a85912af05c7fe05ef32221dc0b13de0868277cb4ff5f7d685000b2ca84b",
+  "blockedConfig": {
+    "hash": "0xd84213011fc03677ba0b9399432d85bbe5c2334a4331a7e0ab84a705bd4c9fbc",
+    "reason": "NoPermission"
+  },
+  "staleRejected": true,
+  "stale": {
+    "hash": "0x0c3fa4c5151d9c52660114cd03c6bcd71389a8f93e2c6369a40655e696f7c141",
+    "reason": "StalePolicy"
+  },
+  "allowed": "0x8a3808fb8613b6dfd6d8a6f0980543dcb267bcd077f973a5daf9187eb2b42128",
+  "gasUsed": "1181990",
+  "blocked": {
+    "hash": "0xe097e53e8503610482a3c300cf62075dd0e91535b93281740358a31f59e17f4e",
+    "reason": "NoPermission"
+  },
+  "payout": {
+    "strategyId": "0x8521e6f46ff54c271b07914de5a0f0dfac4002564e9813c84dda0ad0571561e5",
+    "borrower": "0xd3963cDc793740016C2dB4eEca4916f7AA215Ae6",
+    "version": "4",
+    "principal": "1000000000000000000000",
+    "debt": "1000000000000000000000",
+    "donation": "140147913920438263467",
+    "netSurplus": "175184892400547829334",
+    "costReserve": "10000000000000000000",
+    "eachAgent": "8759244620027391466",
+    "treasuryPayout": "8759244620027391469"
+  }
+}
