@@ -129,17 +129,34 @@ test("Sniper proposes a direction and a sized arb leg, and nothing outside its m
   let sent;
   const sniper = createSniperPolicy(createWorkersAi(env, async (_, options) => { sent = JSON.parse(options.body); return reply(answers.shift()); }));
   assert.deepEqual(await sniper(signalOf(-450n, 40n)), { routeId: "alternative-first", sizeBps: 40000, observedBlock: 40n, outputTokens: 9 });
-  assert.deepEqual(JSON.parse(sent.messages[1].content), { premiumBps: "-450", saleFeePips: 500, alternativeFeePips: 2500 });
+  assert.deepEqual(JSON.parse(sent.messages[1].content), { premiumBps: "-450", edgeBps: 420 });
   assert.equal(await sniper(signalOf(1n)), null); // none
   assert.equal(await sniper(signalOf(1n)), null); // direct has no arb leg
   assert.equal(await sniper(signalOf(1n)), null); // 1x is already the baseline
 });
 
-test("the Sniper key ignores the block but not the gap, fees or strategy version", () => {
+test("the Sniper request gives the net edge in integer bps and all four sizing bands", async () => {
+  const requests = [];
+  const sniper = createSniperPolicy(async (request) => { requests.push(request); });
+  await sniper({ ...signalOf(2331n), alternativeFeePips: 3000 });
+  await sniper({ ...signalOf(-2331n), alternativeFeePips: 3001 });
+  assert.deepEqual(requests.map(({ user }) => user), [
+    { premiumBps: "2331", edgeBps: 2296 },
+    { premiumBps: "-2331", edgeBps: 2295 },
+  ]);
+  const { system } = requests[0];
+  assert.match(system, /edgeBps <= 0[^;.]*none/);
+  assert.match(system, /0 < edgeBps <= 50[^;.]*5000/);
+  assert.match(system, /50 < edgeBps <= 200[^;.]*20000/);
+  assert.match(system, /edgeBps > 200[^;.]*40000/);
+});
+
+test("the Sniper key ignores the block and fee splits that leave the model input unchanged", () => {
   const key = sniperInputKey(signalOf(300n));
   assert.equal(sniperInputKey(signalOf(300n, 99n)), key);
   assert.notEqual(sniperInputKey(signalOf(301n)), key);
   assert.notEqual(sniperInputKey({ ...signalOf(300n), alternativeFeePips: 3000 }), key);
+  assert.equal(sniperInputKey({ ...signalOf(300n), saleFeePips: 1000, alternativeFeePips: 2000 }), key);
   assert.notEqual(sniperInputKey({ ...signalOf(300n), binding: { ...binding, version: 4n } }), key);
 });
 

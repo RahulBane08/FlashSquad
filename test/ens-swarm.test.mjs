@@ -79,13 +79,15 @@ test("a settlement names its winner in ENS, and a Sniper win is credited on the 
     [settlementHash, "1"]);
   assert.equal(Object.keys(stored["sniper.flashsquad.eth"]).some((key) => key.startsWith("flashsquad.earned")), false);
   assert.equal(stored["scout.flashsquad.eth"]["flashsquad.wins"], undefined);
-  await recordSettlement({ ensClient, client, wallet, namespace, receipt: settledReceipt, winner: "baseline" });
-  assert.deepEqual([stored["scout.flashsquad.eth"]["flashsquad.wins"], stored["scout.flashsquad.eth"][`flashsquad.winner:84532:${settlementHash}`]],
+  const baselineHash = `0x${"b".repeat(64)}`;
+  await recordSettlement({ ensClient, client, wallet, namespace, receipt: { ...settledReceipt, transactionHash: baselineHash }, winner: "baseline" });
+  assert.deepEqual([stored["scout.flashsquad.eth"]["flashsquad.wins"], stored["scout.flashsquad.eth"][`flashsquad.winner:84532:${baselineHash}`]],
     ["1", "baseline"]);
-  await recordSettlement({ ensClient, client, wallet, namespace, receipt: settledReceipt, winner: "agent" });
+  await recordSettlement({ ensClient, client, wallet, namespace, receipt: { ...settledReceipt, transactionHash: `0x${"c".repeat(64)}` }, winner: "agent" });
   assert.equal(stored["scout.flashsquad.eth"]["flashsquad.wins"], "2"); // any non-Sniper winner is credited to Scout
-  await recordSettlement({ ensClient, client, wallet, namespace, receipt: settledReceipt });
-  assert.equal(writes.at(-1), 12); // no winner known: the original track record only
+  await recordSettlement({ ensClient, client, wallet, namespace, receipt: { ...settledReceipt, transactionHash: `0x${"d".repeat(64)}` } });
+  assert.equal(writes.at(-1), 13); // No winner known: totals and a per-hash marker.
+  await assert.rejects(recordSettlement({ ensClient, client, wallet, namespace, receipt: settledReceipt }), /Settlement .* already recorded/);
 
   const unresolved = ens({ scout, risk, exec });
   await recordSettlement({ ...unresolved, client, namespace, receipt: settledReceipt, winner: "sniper" });

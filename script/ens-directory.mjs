@@ -1,3 +1,7 @@
+import { closeSync, fstatSync, futimesSync, mkdirSync, openSync, rmdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { encodeFunctionData, getAddress, parseAbi, parseEventLogs, toHex } from "viem";
 import { normalize, packetToBytes } from "viem/ens";
 import { executorSniper, modularAbi } from "./modular-scout.mjs";
@@ -64,9 +68,8 @@ const total = (text) => /^\d+$/.test(text ?? "") ? BigInt(text) : 0n;
 // The agent credited with a win: the deterministic baseline is Scout's own path.
 const creditedRole = (winner) => (winner === "sniper" ? "sniper" : "scout");
 
-// Adds one settlement to each paid agent's ENS track record and, when the winner is known, names it: the settlement's
-// winner record on Scout's name, and a win on the credited agent's name. Totals are read back from ENS, so a missed write
-// is not retried. A Sniper win is written on sniper.<namespace> only if that name resolves.
+// Adds one settlement to each paid agent's ENS track record. The winner or marker on Scout's name identifies the
+// settlement even after the latest hash changes. A Sniper win is credited only if sniper.<namespace> resolves.
 export async function recordSettlement({ ensClient, wallet, namespace, receipt, client, winner }) {
   const [settled] = parseEventLogs({ abi: settledAbi, eventName: "PlanSettled", logs: receipt.logs });
   if (!settled) throw new Error("No PlanSettled event in the settlement receipt");
@@ -74,28 +77,33 @@ export async function recordSettlement({ ensClient, wallet, namespace, receipt, 
   const [chainId, { loan }] = await Promise.all([client.getChainId(), client.readContract({ address: settled.address,
     abi: modularAbi, functionName: "strategy", args: [strategyId], blockNumber: receipt.blockNumber })]);
   const keys = trackRecordKeys(chainId, loan);
+  const hash = receipt.transactionHash.toLowerCase();
+  const scoutName = normalize(`scout.${namespace}`);
+  const winnerRecord = winnerKey(chainId, hash);
+  const marker = `flashsquad.settlement:${chainId}:${hash}`;
+  const [last, existingWinner, recorded] = await Promise.all([keys[0], winnerRecord, marker]
+    .map((key) => ensClient.getEnsText({ name: scoutName, key })));
+  if (last?.toLowerCase() === hash || existingWinner || recorded) throw new Error(`Settlement ${hash} already recorded`);
+
   // When the executor paid the Sniper in this settlement, the Sniper earned the Scout share and Scout earned nothing.
   const sniperPaid = sniperPaidIn(receipt, settled.address).length > 0;
   const roles = sniperPaid ? [...paidRoles, "sniper"] : paidRoles;
   const calls = await Promise.all(roles.map(async (role) => {
     const name = normalize(`${role}.${namespace}`);
-    const [, count, earned, donated] = await Promise.all(keys.map((key) => ensClient.getEnsText({ name, key })));
+    const [count, earned, donated] = await Promise.all(keys.slice(1).map((key) => ensClient.getEnsText({ name, key })));
     const share = sniperPaid && role === "scout" ? 0n : eachAgent;
     const values = [receipt.transactionHash, total(count) + 1n, total(earned) + share, total(donated) + donation];
-    return keys.map((key, index) => encodeFunctionData({
-      abi: resolverAbi, functionName: "setText", args: [toHex(packetToBytes(name)), key, String(values[index])],
-    }));
+    return keys.map((key, index) => setText(name, key, values[index]));
   }));
   if (winner) {
-    const scoutName = normalize(`scout.${namespace}`);
     const credited = normalize(`${creditedRole(winner)}.${namespace}`);
     const discoverable = creditedRole(winner) === "scout" || await ensClient.getEnsAddress({ name: credited });
-    calls.push([setText(scoutName, winnerKey(chainId, receipt.transactionHash), winner)]);
+    calls.push([setText(scoutName, winnerRecord, winner)]);
     if (discoverable) {
       const wins = await ensClient.getEnsText({ name: credited, key: "flashsquad.wins" });
       calls.push([setText(credited, "flashsquad.last-win", receipt.transactionHash), setText(credited, "flashsquad.wins", total(wins) + 1n)]);
     }
-  }
+  } else calls.push([setText(scoutName, marker, "1")]);
   return writeRecords({ ensClient, wallet, namespace, calls: calls.flat() });
 }
 
@@ -171,11 +179,60 @@ export async function traceSettlement({ ensClient, client, namespace, settlement
   return { ...trace, payout: { hash: forward, verified: moved }, verified: scoutPaid && moved };
 }
 
-// Runs writes one at a time without making the caller wait; a failed write is reported, never thrown.
+const lockStaleMs = 5 * 60_000;
+const lockTimeoutMs = 5 * 60_000;
+
+async function withTrackWriterLock(lock, write) {
+  mkdirSync(dirname(lock), { recursive: true });
+  const deadline = Date.now() + lockTimeoutMs;
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    try {
+      if (Date.now() - statSync(lock).mtimeMs > lockStaleMs) rmdirSync(lock);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for ENS writer lock ${lock}`);
+    await delay(100);
+  }
+
+  const fd = openSync(lock, "r");
+  const { ino, dev } = fstatSync(fd, { bigint: true });
+  // Refresh the acquired directory itself, even if a stale lock has been replaced at this path.
+  const heartbeat = setInterval(() => {
+    const now = new Date();
+    futimesSync(fd, now, now);
+  }, 30_000).unref();
+  try {
+    return await write();
+  } finally {
+    clearInterval(heartbeat);
+    closeSync(fd);
+    const current = statSync(lock, { bigint: true, throwIfNoEntry: false });
+    if (current?.ino === ino && current.dev === dev) rmdirSync(lock);
+  }
+}
+
+const nonceError = /nonce too low|nonce provided for the transaction .*lower than the current nonce|already known|replacement (?:transaction )?underpriced/i;
+
+// Queue writes in this process and hold the shared lock through reads, nonce retry, and confirmation.
 export function createTrackRecorder(write, report) {
+  const lock = process.env.FLASHSQUAD_ENS_LOCK ?? join(homedir(), ".flashsquad", "ens-writer.lock");
   let queue = Promise.resolve();
-  return (hash) => {
-    queue = queue.then(() => write(hash))
+  return (input) => {
+    queue = queue.then(() => withTrackWriterLock(lock, async () => {
+      try {
+        return await write(input);
+      } catch (error) {
+        if (!nonceError.test(`${error.shortMessage ?? ""} ${error.message} ${error.details ?? ""}`)) throw error;
+        return write(input);
+      }
+    }))
       .then((hash) => report({ status: "ENS_TRACK_RECORD", hash }))
       .catch((error) => report({ status: "ENS_TRACK_RECORD_FAILED", error: error.shortMessage ?? error.message }));
     return queue;

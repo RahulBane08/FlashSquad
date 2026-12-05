@@ -100,9 +100,14 @@ export function planCandidates({ opportunities, limit = 8, hints = [], current, 
   return [...baseline, ...added];
 }
 
-// Sniper input: the pool gap at one snapshot. Its key leaves out the block, so an unchanged gap reuses the answer.
-export const sniperInputKey = ({ binding, premiumBps, saleFeePips, alternativeFeePips }) => JSON.stringify([binding.chainId,
-  binding.strategyId, String(binding.version), String(premiumBps), saleFeePips ?? null, alternativeFeePips ?? null]);
+function sniperInput({ premiumBps, saleFeePips = 0, alternativeFeePips = 0 }) {
+  const edgeBps = Math.floor(Math.abs(Number(premiumBps)) - (saleFeePips + alternativeFeePips) / 100);
+  return { premiumBps: String(premiumBps), edgeBps };
+}
+
+// Leave out the block so the same model input can reuse an answer for this strategy.
+export const sniperInputKey = (signal) => JSON.stringify([signal.binding.chainId,
+  signal.binding.strategyId, String(signal.binding.version), sniperInput(signal)]);
 
 // Arb-leg sizes Sniper may propose, in basis points of the configured arbInput (the baseline already tries 1x).
 export const sniperSizeBps = [5000, 20000, 40000];
@@ -110,10 +115,15 @@ const sniperRoutes = ["sale-first", "alternative-first"];
 
 export function createSniperPolicy(ai) {
   if (!ai) return null;
-  return async ({ binding, premiumBps, saleFeePips, alternativeFeePips }) => {
+  return async (signal) => {
     const answer = await ai({
-      system: "You size the arbitrage leg of a liquidation that already sells collateral in the sale pool. Each cycle direction is already simulated at 1x the configured arb input; you may add one more simulation. A positive premium means collateral costs more in the alternative pool: choose sale-first (buy in sale, sell in alternative). A negative premium: choose alternative-first. Choose none when the absolute premium does not clear both pool fees (fees are in millionths). For a larger gap choose a larger sizeBps (5000 is half, 20000 double, 40000 four times the configured input).",
-      user: { premiumBps: String(premiumBps), saleFeePips, alternativeFeePips },
+      system: "You size an extra arbitrage leg. Both directions are already simulated at 1x the configured input. "
+        + "edgeBps is the absolute pool gap after both pool fees, in basis points. "
+        + "Use these bands: edgeBps <= 0: routeId none, sizeBps 5000 (unused); "
+        + "0 < edgeBps <= 50: sizeBps 5000; 50 < edgeBps <= 200: sizeBps 20000; edgeBps > 200: sizeBps 40000. "
+        + "For positive premiumBps choose sale-first (buy in sale, sell in alternative). For negative premiumBps choose alternative-first. "
+        + "Choose a direction only when edgeBps > 0.",
+      user: sniperInput(signal),
       maxTokens: 40,
       schema: {
         type: "object",
@@ -123,7 +133,7 @@ export function createSniperPolicy(ai) {
     });
     const { routeId, sizeBps } = answer?.result ?? {};
     if (!sniperRoutes.includes(routeId) || !sniperSizeBps.includes(sizeBps)) return null;
-    return { routeId, sizeBps, observedBlock: binding?.blockNumber, ...(answer.outputTokens === undefined ? {} : { outputTokens: answer.outputTokens }) };
+    return { routeId, sizeBps, observedBlock: signal.binding?.blockNumber, ...(answer.outputTokens === undefined ? {} : { outputTokens: answer.outputTokens }) };
   };
 }
 

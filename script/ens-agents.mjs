@@ -9,7 +9,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
 import { normalize, packetToBytes } from "viem/ens";
-import { agentRoles as roles, resolveAgentDirectory, traceSettlement } from "./ens-directory.mjs";
+import { agentRoles as roles, createTrackRecorder, recordSettlement, resolveAgentDirectory, traceSettlement } from "./ens-directory.mjs";
 
 const registrar = "0xf633e7fc17e2bbe0d0965d18ec1821dcb754a3d3";
 const resolverFactory = "0xda70306c98e97ece36f997a21368e53298572991";
@@ -44,10 +44,14 @@ assert.match(label, /^[a-z0-9-]{5,63}$/);
 const namespace = `${label}.eth`;
 
 const read = (address, abi, functionName, args = []) => client.readContract({ address, abi, functionName, args });
-async function provision() {
+function readKeys() {
   const keyPath = process.env.FLASHSQUAD_TEST_KEY_FILE;
   assert.ok(keyPath && (statSync(keyPath).mode & 0o077) === 0, "An owner-only test key file is required");
-  const keys = JSON.parse(readFileSync(keyPath, "utf8"));
+  return JSON.parse(readFileSync(keyPath, "utf8"));
+}
+
+async function provision() {
+  const keys = readKeys();
   const owner = privateKeyToAccount(keys.owner);
   // Sniper gets a name once its key is in the file.
   const recipients = Object.fromEntries(Object.keys(roles).filter((role) => role !== "sniper" || keys.sniper).map(role => [
@@ -142,15 +146,31 @@ async function provision() {
   return resolved;
 }
 
-assert.equal(await client.getChainId(), sepolia.id, "ENS setup requires Ethereum Sepolia");
-// Read-only: `--trace <settlement hash>` traces one Base Sepolia settlement to its winner and payout.
 const traceAt = process.argv.indexOf("--trace");
-if (traceAt !== -1) {
-  const settlement = process.argv[traceAt + 1];
-  assert.match(settlement ?? "", /^0x[0-9a-f]{64}$/i, "Pass --trace <settlement transaction hash>");
+const recordAt = process.argv.indexOf("--record");
+assert.ok(traceAt === -1 || recordAt === -1, "Use either --trace or --record");
+const flag = recordAt !== -1 ? "--record" : "--trace";
+const hashAt = Math.max(traceAt, recordAt);
+const settlement = hashAt === -1 ? undefined : process.argv[hashAt + 1];
+if (hashAt !== -1) assert.match(settlement ?? "", /^0x[0-9a-f]{64}$/i, `Pass ${flag} <settlement transaction hash>`);
+
+assert.equal(await client.getChainId(), sepolia.id, "ENS setup requires Ethereum Sepolia");
+if (hashAt !== -1) {
   const base = createPublicClient({ transport: http(process.env.BASE_SEPOLIA_RPC_URL ?? "https://sepolia.base.org", { timeout: 20_000 }) });
-  const trace = await traceSettlement({ ensClient: client, client: base, namespace, settlement });
-  console.log(JSON.stringify(trace, (_, value) => (typeof value === "bigint" ? String(value) : value), 2));
+  if (recordAt !== -1) {
+    const account = privateKeyToAccount(readKeys().owner);
+    const wallet = createWalletClient({ account, chain: sepolia, transport: http(rpc, { timeout: 20_000 }) });
+    const receipt = await base.getTransactionReceipt({ hash: settlement });
+    assert.equal(receipt.status, "success", "The transaction is not a successful settlement");
+    const record = createTrackRecorder(() => recordSettlement({ ensClient: client, client: base, wallet, namespace, receipt }),
+      (result) => result);
+    const result = await record(settlement);
+    if (result.status === "ENS_TRACK_RECORD_FAILED") throw new Error(result.error);
+    console.log(JSON.stringify({ settlement, ...result }));
+  } else {
+    const trace = await traceSettlement({ ensClient: client, client: base, namespace, settlement });
+    console.log(JSON.stringify(trace, (_, value) => (typeof value === "bigint" ? String(value) : value), 2));
+  }
 } else {
   const result = process.env.ENS_PUBLISH === "1" ? await provision() : await resolveAgentDirectory(client, namespace);
   console.log(JSON.stringify({ namespace, agents: result }, null, 2));
