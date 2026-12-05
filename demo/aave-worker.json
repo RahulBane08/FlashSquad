@@ -1,0 +1,48 @@
+{
+  "aave": {
+    "loan": "0xba50Cd2A20f6DA35D788639E581bca8d0B5d4D5f",
+    "collateral": "0x4200000000000000000000000000000000000006"
+  },
+  "fromBlock": "67805177",
+  "quotePolicy": {
+    "executor": "0x27ed5ca81808249e3061cd739b0e0a6095c0f905",
+    "strategyId": "0x22155c634b15d1d99cd3bbf889800c9e1812f097039b60d825ecbe69f8119792",
+    "salePool": {
+      "currency0": "0x4200000000000000000000000000000000000006",
+      "currency1": "0xba50Cd2A20f6DA35D788639E581bca8d0B5d4D5f",
+      "fee": 500,
+      "tickSpacing": 10,
+      "hooks": "0x0000000000000000000000000000000000000000"
+    },
+    "alternativePool": {
+      "currency0": "0x4200000000000000000000000000000000000006",
+      "currency1": "0xba50Cd2A20f6DA35D788639E581bca8d0B5d4D5f",
+      "fee": 2500,
+      "tickSpacing": 50,
+      "hooks": "0x0000000000000000000000000000000000000000"
+    },
+    "minimumNet": "100000",
+    "baseCost": "50000",
+    "combinedCost": "60000",
+    "arbInput": "1000000"
+  },
+  "submission": {
+    "maxFeePerGasWei": "50000000",
+    "dailyGasBudgetWei": "1000000000000000"
+  },
+  "ens": {
+    "namespace": "flashsquad.eth",
+    "trackRecord": true
+  },
+  "funding": [
+    {
+      "donorRole": "treasury",
+      "recipientRole": "executor",
+      "asset": "native",
+      "lowBalance": "200000000000000",
+      "targetBalance": "500000000000000",
+      "donorFloor": "1000000000000000",
+      "maxTransfer": "500000000000000"
+    }
+  ]
+}
