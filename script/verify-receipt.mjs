@@ -4,6 +4,7 @@ import { readInnerOutcomes } from "@bloxchain/sdk";
 import { createPublicClient, decodeFunctionData, http, parseAbiItem, parseEventLogs } from "viem";
 import { baseSepolia, sepolia } from "viem/chains";
 import { resolveAgentDirectory } from "./ens-directory.mjs";
+import { baseNetworkFee } from "./base-network-fee.mjs";
 
 const load = (relative) => JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8"));
 const mode = process.argv[2];
@@ -40,6 +41,7 @@ assert.equal(call.functionName, "requestAndApproveExecution");
 const { requester, target } = call.args[0].txRecord.params;
 assert.equal(target.toLowerCase(), proof.executor.toLowerCase());
 const actors = { scout: rejectedTx.from, risk: requester, exec: acceptedTx.from };
+const measured = [{ action: "settlement", receipt: accepted }, { action: "unauthorized-scout", receipt: rejected }];
 
 const settlementEvent = parseAbiItem(modular
   ? "event PlanSettled(bytes32 indexed strategyId,uint64 version,address indexed borrower,uint256 principal,uint256 debt,uint256 donation,uint256 netSurplus,uint256 costReserve,uint256 eachAgent,uint256 treasuryPayout)"
@@ -73,6 +75,7 @@ if (modular) {
   assert.equal(configTx.input, blockedConfigTx.input);
   assert.equal(blockedConfigTx.from.toLowerCase(), actors.exec.toLowerCase());
   assert.equal(configured.to.toLowerCase(), proof.governedAccount.toLowerCase());
+  measured.push({ action: "configuration", receipt: configured }, { action: "unauthorized-configuration", receipt: blockedConfig });
   const splitEvent = parseAbiItem("event SplitUpdated(bytes32 indexed strategyId,uint64 version,uint16 lpBps,uint16 agentsBps,uint16 treasuryBps)");
   const changed = eventAt(splitEvent, proof.executor, configured);
   assert.equal(changed.strategyId, payout.strategyId);
@@ -95,6 +98,7 @@ if (modular) {
     const failures = readInnerOutcomes(stale, { address: proof.governedAccount, abi });
     assert.equal(failures.length, 1);
     assert.equal(failures[0].failure?.errorName, "StalePolicy");
+    measured.push({ action: "stale-trade", receipt: stale });
   }
 } else {
   assert.equal(payout.sale + payout.arbGain - payout.debt - payout.costReserve, payout.netSurplus);
@@ -115,6 +119,9 @@ if (directory) {
     assert.ok(record.context && record.web, `Missing text records for ${record.name}`);
   }
 }
+const networkFees = proof.environment === "base-sepolia" ? await Promise.all(measured.map(async ({ action, receipt }) => ({
+  action, hash: receipt.transactionHash, payer: receipt.from, ...await baseNetworkFee(client, receipt),
+}))) : undefined;
 console.log(JSON.stringify({
   environment: proof.environment,
   accepted: proof.allowed,
@@ -124,4 +131,5 @@ console.log(JSON.stringify({
   ...(modular && { configured: proof.configured, version: String(payout.version), blockedConfig: proof.blockedConfig.hash }),
   poolId: donation.id,
   directory,
-}, null, 2));
+  networkFees,
+}, (_, value) => typeof value === "bigint" ? value.toString() : value, 2));

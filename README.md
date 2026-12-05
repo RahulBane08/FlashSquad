@@ -172,6 +172,8 @@ Add `--submit` to enable on-chain execution on Anvil or Base Sepolia. Set `FLASH
 
 The worker saves the signed transaction before submission. A restart checks its hash and can resend the same bytes until the trade deadline. It records the Bloxchain inner outcome once the receipt is in a canonical safe block on Base Sepolia and permits one pending transaction per Executor. An expired transaction with unknown status stays pending for operator reconciliation. A completed or rejected attempt is deduplicated against its borrower and latest Borrow event.
 
+`npm run verify:worker` reconciles the public worker settlement and reports the payer and network fee in Base Sepolia ETH wei. `npm run verify:receipt -- --modular` also reports network fees for the recorded configuration and rejected actions. The totals include execution, L1 posting and operator fees. Fixture token payouts use a separate unit.
+
 ### Aave Base Sepolia discovery
 
 `npm run scout:aave -- 50000` scans the official Base Sepolia Aave V3 pool over the requested finalized block window. Add `--pair=<loan>,<collateral>` to filter by loan reserve and read the enabled collateral and live reserve debt at the same block. With `--strategy=<config.json>`, Scout pins the latest block, verifies that the modular strategy matches the Aave pool and pair, and simulates the direct sale and approved arbitrage routes. The config uses the same quote-policy fields as the modular Morpho scanner. Risk rechecks the chosen trade at the latest block. The command performs read-only calls. `--at-block=<number>` replays the quote at one historical block. [Aave address book](https://github.com/aave-dao/aave-address-book/blob/main/src/AaveV3BaseSepolia.sol)

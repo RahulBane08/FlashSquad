@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import { createPublicClient, decodeEventLog, http, parseAbi, parseAbiItem, toEventSelector } from "viem";
 import { base } from "viem/chains";
 import { DEFAULT_SURPLUS_SPLIT, firstBlockAtOrAfter, splitSurplus } from "./replay-policy.mjs";
+import { baseNetworkFee } from "./base-network-fee.mjs";
 
 const weth = "0x4200000000000000000000000000000000000006";
 const cbeth = "0x2ae3f1ec7f1f5012cfeab0185bfc7aa3cf0dec22";
@@ -12,14 +13,12 @@ const pool1 = "0x03bf20662f76312aec31ef28d4a024e1eca108af";
 const pool2 = "0x5e3c5083f27654fac92126cb3fbd8773306cd90d";
 const elfomo = "0xf0f0f0f0fb0d738452efd03a28e8be14c76d5f73";
 const aeroQuoter = "0x1ddfec5058180c207f55bb77d95acdd0d8227868";
-const gasOracle = "0x420000000000000000000000000000000000000f";
 const elfomoTrade = parseAbiItem("event ElfomoTrade(uint256 indexed quoteId,uint256 indexed partnerId,address executor,address receiver,address fromToken,address toToken,uint256 fromAmount,uint256 toAmount)");
 const aeroSwap = parseAbiItem("event Swap(address indexed sender,address indexed recipient,int256 amount0,int256 amount1,uint160 sqrtPriceX96,uint128 liquidity,int24 tick)");
 const transferEvent = parseAbiItem("event Transfer(address indexed from,address indexed to,uint256 value)");
 const abi = parseAbi([
   "function quoteExactInputSingleV3(address pool,address tokenIn,uint256 amountIn,uint160 sqrtPriceLimitX96) returns (uint256,uint160,uint32)",
   "function getAmountOut(address fromToken,address toToken,uint256 fromAmount) view returns (uint256)",
-  "function getOperatorFee(uint256 gasUsed) view returns (uint256)",
 ]);
 
 function eventArgs(receipt, event, address) {
@@ -149,11 +148,7 @@ async function main() {
       excluded.push(hash);
       continue;
     }
-    assert.ok(receipt.l1Fee != null, `Missing Base L1 fee for ${hash}`);
-    const operator = await client.readContract({
-      address: gasOracle, abi, blockNumber: receipt.blockNumber, functionName: "getOperatorFee", args: [receipt.gasUsed],
-    });
-    const fee = receipt.gasUsed * receipt.effectiveGasPrice + receipt.l1Fee + operator;
+    const { totalWei: fee } = await baseNetworkFee(client, receipt);
     trades.push({ hash, block: receipt.blockNumber, ...cycle, fee, net: cycle.gross - fee });
   }
   const report = {

@@ -6,6 +6,7 @@ import {
 } from "viem";
 import { base } from "viem/chains";
 import { DEFAULT_SURPLUS_SPLIT, gasInUsdc, splitSurplus } from "./replay-policy.mjs";
+import { baseNetworkFee } from "./base-network-fee.mjs";
 
 const hash = "0xff03d41190e659fb53af49495e775f36b9187ec81443eac6b708df49747a4c3b";
 const morpho = "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb";
@@ -16,7 +17,6 @@ const v3 = "0x3d4e44eb1374240ce5f1b871ab261cd16335b76a";
 const v4 = "0xe1a6c5803e3c44368b171bd680c7d32dfc92ca47";
 const aero = "0x1ddfec5058180c207f55bb77d95acdd0d8227868";
 const stateView = "0xa3c0c9b65bad0b08107aa264b0f3db444b867a71";
-const gasOracle = "0x420000000000000000000000000000000000000f";
 const aeroPool = "0x81a9d6532ef93f18dfca85acf49a71d2baa5d6a1";
 const marketMaker = "0x51c72848c68a965f66fa7a88855f9f7784502a7f";
 const blend = "0xbbbbbbb520d69a9775e85b458c58c648259fad5f";
@@ -27,7 +27,6 @@ const withdrawal = parseAbiItem("event Withdrawal(address indexed src,uint256 wa
 const readerAbi = parseAbi([
   "function idToMarketParams(bytes32) view returns (address loanToken,address collateralToken,address oracle,address irm,uint256 lltv)",
   "function getSlot0(bytes32 poolId) view returns (uint160 sqrtPriceX96,int24 tick,uint24 protocolFee,uint24 lpFee)",
-  "function getOperatorFee(uint256 gasUsed) view returns (uint256)",
 ]);
 const v3Abi = parseAbi([
   "struct Params { address tokenIn; address tokenOut; uint256 amountIn; uint24 fee; uint160 sqrtPriceLimitX96; }",
@@ -107,13 +106,11 @@ async function benchmark() {
   const fxId = keccak256(encodeAbiParameters(parseAbiParameters("address,address,uint24,int24,address"),
     [zeroAddress, usdc, 500, 10, zeroAddress]));
   const fxAt = async (block) => (await read(stateView, "getSlot0", [fxId], block))[0];
-  const [fx, fillFx, operatorFee] = await Promise.all([
+  const [fx, fillFx, { totalWei: feeWei }] = await Promise.all([
     fxAt(blockNumber), fxAt(receipt.blockNumber),
-    read(gasOracle, "getOperatorFee", [receipt.gasUsed], receipt.blockNumber),
+    baseNetworkFee(client, receipt),
   ]);
   assert.ok(fx > 0n && fillFx > 0n);
-  assert.ok(receipt.l1Fee != null, "Missing Base posting fee");
-  const feeWei = receipt.gasUsed * receipt.effectiveGasPrice + receipt.l1Fee + operatorFee;
   const routeCost = gasInUsdc(0n, 0n, fx, feeWei);
   const actualCost = gasInUsdc(0n, 0n, fillFx, feeWei);
   const actualWethValue = wethOutput * fillFx ** 2n / (1n << 192n);

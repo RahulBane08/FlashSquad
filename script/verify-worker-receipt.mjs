@@ -4,6 +4,7 @@ import { createPublicClient, getAddress, http, parseAbiItem, parseEventLogs } fr
 import { baseSepolia } from "viem/chains";
 import { readInnerOutcomes } from "@bloxchain/sdk";
 import { modularAbi } from "./modular-scout.mjs";
+import { baseNetworkFee } from "./base-network-fee.mjs";
 
 const setup = JSON.parse(readFileSync(new URL("../demo/worker.json", import.meta.url)));
 const { hash, morpho } = setup;
@@ -64,4 +65,6 @@ assert.equal(swaps.length, setup.route === "LIQUIDATION_PLUS_ARB" ? 3 : 1);
 assert.ok(swaps.every(({ sender }) => getAddress(sender) === getAddress(executor)));
 for (const [field, value] of Object.entries(payout)) assert.equal(String(value), setup.payout[field], field);
 
-console.log(JSON.stringify({ chainId: setup.chainId, borrowHash: borrows[0].transactionHash, hash, block: receipt.blockNumber, payout, liquidation, gasUsed: receipt.gasUsed }, (_, value) => typeof value === "bigint" ? value.toString() : value));
+const networkFee = await baseNetworkFee(client, receipt);
+console.log(JSON.stringify({ chainId: setup.chainId, borrowHash: borrows[0].transactionHash, hash, block: receipt.blockNumber,
+  payout, liquidation, gasUsed: receipt.gasUsed, payer: receipt.from, networkFee }, (_, value) => typeof value === "bigint" ? value.toString() : value));
