@@ -71,10 +71,12 @@ export async function runAgentTopup({ client, transport, chainId, loopback, exec
     const gas = token ? await client.estimateContractGas({ ...request, account }) : await client.estimateGas({ ...request, account });
     // On Base the donor also pays L1 posting and operator fees on top of execution gas; reserve their upper bounds.
     let required = gas * fees.maxFeePerGas;
+    // The fee quote and the sent transaction use the same pending nonce, so the quoted size is the sent size.
+    const nonce = await client.getTransactionCount({ address: donor, blockTag: "pending" });
     if (chainId === baseSepolia.id) {
       const data = token ? encodeFunctionData(request) : undefined;
       const unsigned = serializeTransaction({ chainId, type: "eip1559", to: token ?? recipient, value: token ? 0n : proposal.amount,
-        data, gas, nonce: 0, ...fees });
+        data, gas, nonce, ...fees });
       const [l1Fee, operatorFee] = await Promise.all([
         client.readContract({ address: gasPriceOracle, abi: oracleAbi, functionName: "getL1FeeUpperBound", args: [BigInt(size(unsigned))] }),
         client.readContract({ address: gasPriceOracle, abi: oracleAbi, functionName: "getOperatorFee", args: [gas] }),
@@ -85,8 +87,8 @@ export async function runAgentTopup({ client, transport, chainId, loopback, exec
     assert.ok(nativeBalance >= required + (token ? 0n : limits.donorFloor + proposal.amount), "Donor would breach its gas reserve");
     assert.equal(await balance(donor), donorBalance, "Donor balance changed before transfer");
     assert.equal(await balance(recipient), recipientBalance, "Recipient balance changed before transfer");
-    const hash = token ? await wallet.writeContract({ ...request, ...fees, gas })
-      : await wallet.sendTransaction({ ...request, ...fees, gas });
+    const hash = token ? await wallet.writeContract({ ...request, ...fees, gas, nonce })
+      : await wallet.sendTransaction({ ...request, ...fees, gas, nonce });
     const receipt = await client.waitForTransactionReceipt({ hash });
     assert.equal(receipt.status, "success", hash);
     if (token) {
