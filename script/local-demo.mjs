@@ -5,18 +5,19 @@ import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   BasicFactory, GuardController, GuardConfigActionType, GUARD_CONTROLLER_FUNCTION_SELECTORS as guardSelectors,
-  GUARD_CONTROLLER_OPERATION_TYPES as guardOperations, MetaTransactionSigner, RoleConfigActionType,
+  GUARD_CONTROLLER_OPERATION_TYPES as guardOperations, InnerTransactionFailedError, MetaTransactionSigner, RoleConfigActionType,
   RuntimeRBAC, RUNTIME_RBAC_FUNCTION_SELECTORS as roleSelectors, RUNTIME_RBAC_OPERATION_TYPES as roleOperations,
   TxAction, decodeRevert, extractRevertData, encodeAddFunctionToRole, encodeAddTargetToWhitelist, encodeAddWallet, encodeCreateRole,
   encodeRegisterFunction, guardConfigBatchExecutionParams, roleConfigBatchExecutionParams,
 } from "@bloxchain/sdk";
 import {
   ContractFunctionRevertedError, createPublicClient, createWalletClient, encodeAbiParameters, encodeFunctionData, http,
-  keccak256, parseAbiParameters, parseEther, parseEventLogs, stringToHex, toFunctionSelector, toHex, zeroAddress,
+  keccak256, parseAbiParameters, parseEther, parseEventLogs, stringToHex, toFunctionSelector, toFunctionSignature, toHex, zeroAddress,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { baseSepolia, foundry, sepolia } from "viem/chains";
 import { DEFAULT_SURPLUS_SPLIT } from "./replay-policy.mjs";
+import { selectLiquidationRoute } from "./liquidation-selector.mjs";
 import { compareFixtureLiquidation } from "./liquidation-scout.mjs";
 import { resolveAgentDirectory } from "./ens-directory.mjs";
 
@@ -30,7 +31,8 @@ const networkConfig = publicNetworks[network];
 assert.ok(network === "local" || networkConfig, "Invalid demo network");
 const publicDemo = Boolean(networkConfig);
 const chain = networkConfig?.chain ?? foundry;
-const liquidationDemo = publicDemo || process.env.DEMO_STRATEGY === "liquidation";
+const modular = process.env.DEMO_STRATEGY === "modular";
+const liquidationDemo = publicDemo || modular || process.env.DEMO_STRATEGY === "liquidation";
 const skewLiquidation = liquidationDemo && process.env.DEMO_LIQUIDATION_SKEW === "1";
 const hopCount = Number(process.env.DEMO_HOPS ?? "2");
 assert.ok(hopCount === 2 || hopCount === 4, "DEMO_HOPS must be 2 or 4");
@@ -48,7 +50,12 @@ const q96 = 1n << 96n;
 const skewAmount = parseEther(hopCount === 4 ? "16000" : "10000");
 const candidateSizes = ["1000", "2500", "4000"].map((size) => parseEther(size));
 const minimumSurplus = parseEther("100");
-const tradeSignature = liquidationDemo
+const modularArtifact = modular ? compiled("ModularLiquidationExecutor") : null;
+const modularSelectors = ["executePlan", "registerStrategy", "setPoolPermission", "updateSplit",
+  "setStrategyEnabled", "updateRebatePool"];
+const modularSignatures = modularArtifact ? Object.fromEntries(modularSelectors.map((name) =>
+  [name, toFunctionSignature(modularArtifact.abi.find((item) => item.type === "function" && item.name === name))])) : {};
+const tradeSignature = modular ? modularSignatures.executePlan : liquidationDemo
   ? "executeLiquidation((address,uint256,uint256,uint256,bool,uint256,uint256,uint256))"
   : "executeRoute((uint256,(bytes32,uint160)[],uint256,uint256))";
 const executeRoute = toFunctionSelector(tradeSignature);
@@ -66,8 +73,8 @@ function official(name) {
   return artifact(`../node_modules/@bloxchain/contracts/artifacts/${name}.json`);
 }
 
-function compiled(name) {
-  return artifact(`../out/${name}.sol/${name}.json`);
+function compiled(name, file = name) {
+  return artifact(`../out/${file}.sol/${name}.json`);
 }
 
 function linkBytecode(contract, libraries) {
@@ -189,11 +196,13 @@ async function demo(client, url) {
     const fee = await client.estimateFeesPerGas();
     const walletBalance = await client.getBalance({ address: keys.owner.address });
     const feeCap = fee.maxFeePerGas;
-    const actorReserve = feeCap * 10_000_000n;
-    const required = feeCap * (factoryGas + 48_000_000n);
+    const actorGas = modular ? { setup: 60_000_000n, executor: 20_000_000n, scout: 10_000_000n }
+      : { setup: 10_000_000n, executor: 10_000_000n, scout: 10_000_000n };
+    const required = feeCap * (factoryGas + 48_000_000n + (modular ? 60_000_000n : 0n));
     assert.ok(walletBalance >= required,
       `${chain.name} wallet ${keys.owner.address} has ${walletBalance} wei, estimated setup budget is ${required} wei`);
-    for (const role of ["setup", "executor", "scout"]) {
+    for (const [role, gas] of Object.entries(actorGas)) {
+      const actorReserve = feeCap * gas;
       const to = keys[role].address;
       const balance = await client.getBalance({ address: to });
       if (balance < actorReserve) {
@@ -243,18 +252,23 @@ async function demo(client, url) {
   const recipients = {
     scout: keys.scout.address, risk: keys.risk.address, executor: keys.executor.address, treasury: keys.treasury.address,
   };
-  const executorArtifact = compiled(liquidationDemo ? "FlashLiquidationExecutor" : "FlashArbExecutor");
+  const executorArtifact = modularArtifact ?? compiled(liquidationDemo ? "FlashLiquidationExecutor" : "FlashArbExecutor");
   const lenderArtifact = liquidationDemo ? compiled("FixtureLender") : null;
   const lender = lenderArtifact ? await deploy(lenderArtifact, [base, weth, keys.owner.address]) : null;
-  const executor = await deploy(executorArtifact, liquidationDemo
-    ? [manager, lender, governedAccount, {
-      loanToken: base, collateralToken: weth, oracle: zeroAddress, irm: zeroAddress, lltv: 0n,
-    }, recipients, surplusSplit]
-    : [manager, governedAccount, base, weth, recipients, surplusSplit, extraPools]);
-  assert.deepEqual(await client.readContract({
-    address: executor, abi: executorArtifact.abi, functionName: "surplusSplit",
-  }), [lpBps, agentsBps, treasuryBps]);
-  const [poolA, poolB] = await client.readContract({ address: executor, abi: executorArtifact.abi, functionName: "poolKeys" });
+  const market = { loanToken: base, collateralToken: weth, oracle: zeroAddress, irm: zeroAddress, lltv: 0n };
+  const executor = await deploy(executorArtifact, modular ? [manager, governedAccount, recipients]
+    : liquidationDemo ? [manager, lender, governedAccount, market, recipients, surplusSplit]
+      : [manager, governedAccount, base, weth, recipients, surplusSplit, extraPools]);
+  if (!modular) {
+    assert.deepEqual(await client.readContract({
+      address: executor, abi: executorArtifact.abi, functionName: "surplusSplit",
+    }), [lpBps, agentsBps, treasuryBps]);
+  }
+  const [currency0, currency1] = [base.toLowerCase(), weth.toLowerCase()].sort();
+  const [poolA, poolB] = modular
+    ? [{ currency0, currency1, fee: 500, tickSpacing: 10, hooks: zeroAddress },
+      { currency0, currency1, fee: 3000, tickSpacing: 60, hooks: zeroAddress }]
+    : await client.readContract({ address: executor, abi: executorArtifact.abi, functionName: "poolKeys" });
   const baseFirst = poolA.currency0.toLowerCase() === base.toLowerCase();
   const pools = extraPools.length ? [poolA, ...extraPools] : [poolA, poolB];
   const hops = pools.map((pool, i) => {
@@ -290,28 +304,42 @@ async function demo(client, url) {
   }
 
   const guardDefinition = library.GuardControllerDefinitions;
-  const guardData = guardConfigBatchExecutionParams(client, guardDefinition, [
-    { actionType: GuardConfigActionType.REGISTER_FUNCTION,
-      data: encodeRegisterFunction(client, guardDefinition, tradeSignature, "ZeroCapTrade", [signAction, executeAction]) },
-    { actionType: GuardConfigActionType.ADD_TARGET_TO_WHITELIST,
-      data: encodeAddTargetToWhitelist(client, guardDefinition, executeRoute, executor) },
-  ]);
-  const guardConfig = await signRequest(keys.owner, governedAccount, guardSelectors.GUARD_CONFIG_BATCH_META_SELECTOR,
-    guardSelectors.GUARD_CONFIG_BATCH_EXECUTE_SELECTOR, guardData, guardOperations.CONTROLLER_CONFIG_BATCH, 4_000_000n);
-  const guardSent = await guard.guardConfigBatchRequestAndApprove(guardConfig, { from: keys.setup.address });
-  await guard.waitForTransactionAndAssertInner(guardSent);
+  const operations = [
+    { signature: tradeSignature, name: "ZeroCapTrade" },
+    ...Object.entries(modularSignatures).filter(([name]) => name !== "executePlan").map(([name, signature]) => ({ signature, name })),
+  ];
+  for (let i = 0; i < operations.length; i += 2) {
+    const guardData = guardConfigBatchExecutionParams(client, guardDefinition, operations.slice(i, i + 2)
+      .flatMap(({ signature, name }) => [
+        { actionType: GuardConfigActionType.REGISTER_FUNCTION,
+          data: encodeRegisterFunction(client, guardDefinition, signature, name, [signAction, executeAction]) },
+        { actionType: GuardConfigActionType.ADD_TARGET_TO_WHITELIST,
+          data: encodeAddTargetToWhitelist(client, guardDefinition, toFunctionSelector(signature), executor) },
+      ]));
+    const guardConfig = await signRequest(keys.owner, governedAccount, guardSelectors.GUARD_CONFIG_BATCH_META_SELECTOR,
+      guardSelectors.GUARD_CONFIG_BATCH_EXECUTE_SELECTOR, guardData, guardOperations.CONTROLLER_CONFIG_BATCH, 4_000_000n);
+    const guardSent = await guard.guardConfigBatchRequestAndApprove(
+      guardConfig, { from: keys.setup.address, gas: modular ? 5_000_000n : undefined },
+    );
+    await guard.waitForTransactionAndAssertInner(guardSent);
+  }
 
   const roleDefinition = library.RuntimeRBACDefinitions;
   const handler = guardSelectors.REQUEST_AND_APPROVE_EXECUTION_SELECTOR;
+  const configSelectors = operations.slice(1).map(({ signature }) => toFunctionSelector(signature));
   const roleGrants = [
-    { name: "ZEROCAP_RISK", wallet: keys.risk.address, action: signAction },
-    { name: "ZEROCAP_EXECUTOR", wallet: keys.executor.address, action: executeAction },
-  ].flatMap((role) => {
+    { name: "ZEROCAP_RISK", wallet: keys.risk.address, action: signAction, selectors: [executeRoute] },
+    { name: "ZEROCAP_EXECUTOR", wallet: keys.executor.address, action: executeAction, selectors: [executeRoute] },
+    ...(modular ? [
+      { name: "FLASH_CONFIG_SIGNER", wallet: keys.recovery.address, action: signAction, selectors: configSelectors },
+      { name: "FLASH_CONFIG_SUBMITTER", wallet: keys.setup.address, action: executeAction, selectors: configSelectors },
+    ] : []),
+  ].map((role) => {
     const roleHash = keccak256(stringToHex(role.name));
     return [
       { actionType: RoleConfigActionType.CREATE_ROLE, data: encodeCreateRole(client, roleDefinition, role.name, 1n) },
       { actionType: RoleConfigActionType.ADD_WALLET, data: encodeAddWallet(client, roleDefinition, roleHash, role.wallet) },
-      ...[handler, executeRoute].map((functionSelector) => ({
+      ...[handler, ...role.selectors].map((functionSelector) => ({
         actionType: RoleConfigActionType.ADD_FUNCTION_TO_ROLE,
         data: encodeAddFunctionToRole(client, roleDefinition, roleHash, {
           functionSelector, grantedActionsBitmap: 1 << role.action,
@@ -319,11 +347,16 @@ async function demo(client, url) {
       })),
     ];
   });
-  const roleConfig = await signRequest(keys.owner, governedAccount, roleSelectors.ROLE_CONFIG_BATCH_META_SELECTOR,
-    roleSelectors.ROLE_CONFIG_BATCH_EXECUTE_SELECTOR, roleConfigBatchExecutionParams(client, roleDefinition, roleGrants),
-    roleOperations.ROLE_CONFIG_BATCH, 6_000_000n);
-  const roleSent = await rbac.roleConfigBatchRequestAndApprove(roleConfig, { from: keys.setup.address });
-  await rbac.waitForTransactionAndAssertInner(roleSent);
+  const roleBatches = modular ? roleGrants : [roleGrants.flat()];
+  for (const batch of roleBatches) {
+    const roleConfig = await signRequest(keys.owner, governedAccount, roleSelectors.ROLE_CONFIG_BATCH_META_SELECTOR,
+      roleSelectors.ROLE_CONFIG_BATCH_EXECUTE_SELECTOR, roleConfigBatchExecutionParams(client, roleDefinition, batch),
+      roleOperations.ROLE_CONFIG_BATCH, 6_000_000n);
+    const roleSent = await rbac.roleConfigBatchRequestAndApprove(
+      roleConfig, { from: keys.setup.address, gas: modular ? 7_000_000n : undefined },
+    );
+    await rbac.waitForTransactionAndAssertInner(roleSent);
+  }
   const allowedTargets = await client.readContract({
     address: governedAccount, abi: accountAbi, functionName: "getFunctionWhitelistTargets",
     args: [executeRoute], account: keys.owner.address,
@@ -342,6 +375,102 @@ async function demo(client, url) {
           sqrtPriceLimitX96: baseFirst ? q96 / 2n : 2n * q96 },
         { takeClaims: false, settleUsingBurn: false }, "0x",
       ]);
+    }
+
+    if (modular) {
+      const adapter = await deploy(compiled("MorphoLiquidationAdapter", "LiquidationAdapter"), [executor, lender, market]);
+      const strategyId = keccak256(stringToHex("FlashSquad fixture"));
+      const requestFor = (key, name, args, gasLimit = 1_500_000n) => {
+        const signature = modularSignatures[name];
+        const data = encodeFunctionData({ abi: executorArtifact.abi, functionName: name, args });
+        return signRequest(key, executor, handler, toFunctionSelector(signature), `0x${data.slice(10)}`,
+          keccak256(stringToHex(name === "executePlan" ? "ZeroCapTrade" : name)), gasLimit);
+      };
+      async function submitConfig(request) {
+        return guard.waitForTransactionAndAssertInner(
+          await guard.requestAndApproveExecution(request, { from: keys.setup.address, gas: 2_300_000n }),
+        );
+      }
+      const configure = async (name, args) => submitConfig(await requestFor(keys.recovery, name, args));
+      await configure("registerStrategy", [strategyId, adapter, poolA]);
+      await configure("setPoolPermission", [strategyId, poolA, true]);
+      await configure("setPoolPermission", [strategyId, poolB, true]);
+      const policy = () => client.readContract({
+        address: executor, abi: executorArtifact.abi, functionName: "strategy", args: [strategyId],
+      });
+      const before = await policy();
+      const block = await client.getBlock();
+      const plan = {
+        strategyId, version: before.version, borrower, liquidationAmount: seizedAssets, minCollateral: seizedAssets,
+        principal, costReserve: parseEther("10"), minNetSurplus: parseEther("10"), deadline: block.timestamp + 900n,
+        steps: [{ pool: poolA, zeroForOne: !baseFirst, amountIn: 0n, minOut: 1n, priceLimit: 0n }],
+      };
+      const stale = await requestFor(keys.risk, "executePlan", [plan]);
+      const splitUpdate = await requestFor(keys.recovery, "updateSplit", [strategyId, surplusSplit]);
+      const blockedConfig = await rejectBeforeSettlement(keys.executor, splitUpdate, "NoPermission");
+      const configured = await submitConfig(splitUpdate);
+      const current = await policy();
+      assert.equal(current.version, before.version + 1n);
+      assert.deepEqual(current.split, surplusSplit);
+
+      const simulate = (trade, blockNumber) => client.simulateContract({
+        address: executor, abi: executorArtifact.abi, functionName: "executePlan", args: [trade],
+        account: governedAccount, blockNumber,
+      });
+      await assert.rejects(simulate(plan), (error) =>
+        error.walk?.((cause) => cause instanceof ContractFunctionRevertedError)?.data?.errorName === "StalePolicy");
+      const tradeGuard = new GuardController(client, wallet(keys.executor), governedAccount, chain);
+      const staleTx = await tradeGuard.requestAndApproveExecution(stale, { from: keys.executor.address, gas: 2_300_000n });
+      await assert.rejects(tradeGuard.waitForTransactionAndAssertInner(staleTx, { abi: executorArtifact.abi }),
+        (error) => error instanceof InnerTransactionFailedError && error.errorName === "StalePolicy");
+      assert.equal(await client.readContract({ address: lender, abi: lenderArtifact.abi, functionName: "debt" }), principal);
+
+      const quoteBlock = await client.getBlock();
+      const baseline = { ...plan, version: current.version, deadline: quoteBlock.timestamp + 900n };
+      const choices = [baseline, ...[false, true].map((reverse) => ({
+        ...baseline, costReserve: parseEther("12"),
+        steps: [...baseline.steps,
+          { pool: reverse ? poolA : poolB, zeroForOne: baseFirst, amountIn: parseEther("100"), minOut: 1n, priceLimit: 0n },
+          { pool: reverse ? poolB : poolA, zeroForOne: !baseFirst, amountIn: 0n, minOut: 1n, priceLimit: 0n },
+        ],
+      }))];
+      const quotes = await Promise.all(choices.map(async (choice) => {
+        const { result } = await simulate(choice, quoteBlock.number);
+        return {
+          route: choice, state: quoteBlock.hash, debt: result.debt, cost: choice.costReserve,
+          proceeds: result.netSurplus + result.debt + choice.costReserve,
+        };
+      }));
+      const reviewed = selectLiquidationRoute(quotes[0], quotes.slice(1), parseEther("10"));
+      assert.equal(reviewed.mode, skewLiquidation ? "LIQUIDATION_PLUS_ARB" : "LIQUIDATION_ALONE");
+      const trade = { ...reviewed.route, minNetSurplus: reviewed.minimumProceeds - principal - reviewed.route.costReserve };
+      const { result: simulated } = await simulate(trade);
+      const request = await requestFor(keys.risk, "executePlan", [trade]);
+      const blocked = await rejectBeforeSettlement(keys.scout, request, "NoPermission");
+      const sent = await tradeGuard.requestAndApproveExecution(request, { from: keys.executor.address, gas: 2_300_000n });
+      const receipt = await tradeGuard.waitForTransactionAndAssertInner(sent);
+      const [settled] = parseEventLogs({
+        abi: executorArtifact.abi, logs: receipt.logs.filter((log) => log.address.toLowerCase() === executor.toLowerCase()),
+        eventName: "PlanSettled",
+      });
+      const payout = settled.args;
+      assert.equal(payout.netSurplus, simulated.netSurplus);
+      assert.equal(payout.donation, payout.netSurplus * BigInt(lpBps) / 10_000n);
+      assert.equal(payout.eachAgent, payout.netSurplus * BigInt(agentsBps) / 30_000n);
+      assert.equal(payout.donation + 3n * payout.eachAgent + payout.treasuryPayout, payout.netSurplus);
+      const balance = (address, token) => client.readContract({
+        address: token, abi: fixtureArtifact.abi, functionName: "balanceOf", args: [address],
+      });
+      assert.deepEqual(await Promise.all([
+        balance(executor, base), balance(executor, weth), balance(adapter, base), balance(adapter, weth),
+        balance(lender, base), balance(recipients.scout, base), balance(recipients.risk, base),
+        balance(recipients.executor, base), balance(recipients.treasury, base),
+      ]), [0n, 0n, 0n, 0n, principal, payout.eachAgent, payout.eachAgent,
+        payout.eachAgent + payout.costReserve, payout.treasuryPayout]);
+      return { name: productName, environment: publicDemo ? network : "local-anvil", chainId: chain.id,
+        market: "seeded test fixture", strategy: reviewed.mode, governedAccount, executor, adapter, lender, manager,
+        strategyId, surplusSplit, policyVersion: current.version, configured: configured.transactionHash, blockedConfig,
+        staleRejected: true, stale: { hash: staleTx.hash, reason: "StalePolicy" }, allowed: receipt.transactionHash, gasUsed: receipt.gasUsed, blocked, payout };
     }
 
     const quoteLiquidation = (trade) => client.simulateContract({

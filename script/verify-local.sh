@@ -19,3 +19,5 @@ node script/local-demo.mjs
 DEMO_HOPS=4 node script/local-demo.mjs
 DEMO_STRATEGY=liquidation node script/local-demo.mjs
 DEMO_STRATEGY=liquidation DEMO_LIQUIDATION_SKEW=1 node script/local-demo.mjs
+DEMO_STRATEGY=modular SURPLUS_SPLIT_BPS=8000,1500,500 node script/local-demo.mjs
+DEMO_STRATEGY=modular DEMO_LIQUIDATION_SKEW=1 node script/local-demo.mjs

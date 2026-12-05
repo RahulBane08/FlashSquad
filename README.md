@@ -65,6 +65,19 @@ SURPLUS_SPLIT_BPS=6000,1500,2500 bash script/verify-local.sh
 
 `script/preflight.mjs` is a separate read-only Sepolia probe. The local verifier does not invoke it.
 
+## Modular settlement
+
+The modular executor runs typed Uniswap v4 swaps through one flash draw. Each market enters through an approved lender adapter. The Morpho adapter uses the native liquidation interface. Each strategy starts with a 72/18/10 LP, agent, and treasury split. Bloxchain's configuration roles can change a split or rebate pool, permit individual swap pools, or suspend a strategy. Each change increments that strategy's policy version. A plan signed against the previous version is rejected.
+
+Run the local governed scenarios after compiling in a disposable checkout.
+
+```bash
+DEMO_STRATEGY=modular SURPLUS_SPLIT_BPS=8000,1500,500 npm run demo:local
+DEMO_STRATEGY=modular DEMO_LIQUIDATION_SKEW=1 npm run demo:local
+```
+
+The harness checks a successful configuration update, an unauthorized configuration attempt, a stale signed plan that fails, and an authorized settlement that leaves the adapter and executor with zero fixture inventory. The older local modes and recorded receipts use the original executor. New modular quote proposals in this harness use deterministic simulation.
+
 ## Public testnet demonstration
 
 The Base Sepolia demo liquidated a seeded position, ran the selected route through Bloxchain, and donated 126.13 demo USDC to the v4 pool. The same account rejected Scout's unauthorized submission. [Governed account](https://sepolia.basescan.org/address/0x470982F9D4D767D156a865aeE57DADE430Dc6545) · [Accepted liquidation](https://sepolia.basescan.org/tx/0x774fc4466097400a3d5d19a803d59e8f5c2d05e73f9c919b4e18c2319408b746) · [Rejected submission](https://sepolia.basescan.org/tx/0x53877259ad4ddb1cd65ec6d45a66ab5dc89a271864f568e783404d9218dcaf13)
