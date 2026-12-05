@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { getAddress, parseAbi, parseAbiItem, zeroAddress } from "viem";
 
+import { sizeMorphoLiquidation } from "./morpho-sizing.mjs";
+
 const borrowEvent = parseAbiItem(
   "event Borrow(bytes32 indexed id,address caller,address indexed onBehalf,address indexed receiver,uint256 assets,uint256 shares)",
 );
@@ -12,7 +14,7 @@ const morphoAbi = parseAbi([
 ]);
 const oracleAbi = parseAbi(["function price() view returns (uint256)"]);
 
-export async function scanMorphoMarket({ client, morpho, marketId, fromBlock, block }) {
+export async function scanMorphoMarket({ client, morpho, marketId, fromBlock, block, includeSizes = false }) {
   assert.ok(block.hash && fromBlock >= 0n && fromBlock <= block.number, "Invalid scan block range");
   const [loanToken, collateralToken, oracle, irm, lltv] = await client.readContract({
     address: morpho, abi: morphoAbi, functionName: "idToMarketParams", args: [marketId], blockNumber: block.number,
@@ -51,7 +53,12 @@ export async function scanMorphoMarket({ client, morpho, marketId, fromBlock, bl
       const denominator = totalBorrowShares + 1_000_000n;
       const debt = (shares * (totalBorrowAssets + 1n) + denominator - 1n) / denominator;
       const maxBorrow = ((collateral * price / 10n ** 36n) * lltv) / 10n ** 18n;
-      positions.push({ borrower: batch[index], collateral, debt, maxBorrow, liquidatable: debt > maxBorrow });
+      const liquidatable = debt > maxBorrow;
+      const position = { borrower: batch[index], collateral, debt, maxBorrow, liquidatable };
+      if (includeSizes && liquidatable) {
+        position.sizes = sizeMorphoLiquidation({ shares, collateral, totalBorrowAssets, totalBorrowShares, price, lltv });
+      }
+      positions.push(position);
     }
   }
 

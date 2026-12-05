@@ -125,6 +125,10 @@ contract FlashLiquidationExecutor is IUnlockCallback {
         surplusSplit = split;
     }
 
+    function marketId() external view returns (bytes32) {
+        return keccak256(abi.encode(market));
+    }
+
     function poolKeys() public view returns (PoolKey memory salePool, PoolKey memory otherPool) {
         Currency loan = Currency.wrap(address(loanToken));
         Currency collateral = Currency.wrap(address(collateralToken));
