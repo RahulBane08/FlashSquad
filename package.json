@@ -16,7 +16,8 @@
     "strategy:split": "node script/strategy-split.mjs",
     "economics:window": "node script/operating-economics.mjs",
     "economics:morpho": "node script/morpho-cohort.mjs",
-    "agents:topup": "node script/agent-topup.mjs"
+    "agents:topup": "node script/agent-topup.mjs",
+    "agents:inference-payment": "node script/agent-inference-payment.mjs"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",

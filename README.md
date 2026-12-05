@@ -200,6 +200,8 @@ In a separate window, Base blocks 66,320,000–66,419,999, two of the 20 screene
 
 `npm run agents:topup -- /path/to/topup.json` previews a top-up between two of the executor's on-chain payout addresses. Input fields are `executor`, `strategyId`, `donorRole`, `recipientRole`, `asset` (`payout` or `native`), and decimal strings `lowBalance`, `targetBalance`, `donorFloor`, and `maxTransfer`. All limits are atomic units of the selected asset. The recipient must fall below the low balance and the donor keeps its configured reserve. Use `FLASHSQUAD_AGENT_RPC_URL` for the RPC. `--apply-local` requires loopback Anvil and the donor's key in an owner-only `FLASHSQUAD_AGENT_KEYS` file. The command verifies the recipient's received balance after the transfer.
 
+`npm run agents:inference-payment -- /path/to/invoice.json` verifies a local Anvil fixture-token payment from Scout or Executor to Risk. The service operator supplies `executor`, `strategyId`, `payerRole`, `scenario` (`alone` or `combined`), payment transaction `hash`, `amount` in atomic payout-token units, and `earliestBlock`, both decimal strings. With the model credentials configured, set `FLASHSQUAD_INFERENCE_RECORDS` to an owner-only directory and add `--redeem` to request the model response. One payment can start one model request. The record shows whether a model supplied the response. Provider billing remains outside the fixture payment.
+
 ```bash
 node script/replay.mjs
 ```
