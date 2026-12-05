@@ -27,27 +27,19 @@ export function planAgentTopup({ recipientBalance, donorBalance, lowBalance, tar
   return { status: "TOPUP", amount };
 }
 
-async function main() {
-  const [filename, mode] = process.argv.slice(2);
-  assert.ok(filename && (process.argv.length === 3 || (process.argv.length === 4 && mode === "--apply-local")),
-    "Pass a top-up JSON file with optional --apply-local");
-  const config = JSON.parse(await readFile(filename, "utf8"));
-  const { executor, strategyId, donorRole, recipientRole, asset } = config;
-  checkTopupRoles(donorRole, recipientRole);
-  assert.ok(asset === "payout" || asset === "native", "Choose the strategy payout token or native gas");
-  assert.match(strategyId, /^0x[0-9a-f]{64}$/i, "Invalid strategy ID");
-  const limits = Object.fromEntries(["lowBalance", "targetBalance", "donorFloor", "maxTransfer"].map((field) => {
+export function readTopupLimits(config) {
+  return Object.fromEntries(["lowBalance", "targetBalance", "donorFloor", "maxTransfer"].map((field) => {
     assert.ok(typeof config[field] === "string" && /^\d{1,36}$/.test(config[field]), `Invalid ${field}`);
     return [field, BigInt(config[field])];
   }));
-  const url = new URL(process.env.FLASHSQUAD_AGENT_RPC_URL ?? "http://127.0.0.1:8545");
-  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-  assert.ok(loopback || url.protocol === "https:", "Remote RPC must use HTTPS");
-  const transport = http(url.toString());
-  const client = createPublicClient({ transport });
-  const chainId = await client.getChainId();
-  assert.ok(chainId === baseSepolia.id || (chainId === foundry.id && loopback), "Use Base Sepolia or loopback Anvil");
-  assert.ok(mode !== "--apply-local" || (chainId === foundry.id && loopback), "Sending a top-up requires loopback Anvil");
+}
+
+// Reads both balances, plans the top-up and, with keys on loopback Anvil, sends and verifies it.
+export async function runAgentTopup({ client, transport, chainId, loopback, executor, strategyId, donorRole, recipientRole, asset, limits, keys }) {
+  checkTopupRoles(donorRole, recipientRole);
+  assert.ok(asset === "payout" || asset === "native", "Choose the strategy payout token or native gas");
+  assert.match(strategyId, /^0x[0-9a-f]{64}$/i, "Invalid strategy ID");
+  assert.ok(!keys || (chainId === foundry.id && loopback), "Sending a top-up requires loopback Anvil");
   const blockNumber = (await client.getBlock({ blockTag: "latest" })).number;
   const [policy, recipients] = await Promise.all([
     client.readContract({ address: executor, abi: modularAbi, functionName: "strategy", args: [strategyId], blockNumber }),
@@ -64,12 +56,7 @@ async function main() {
   const [donorBalance, recipientBalance] = await Promise.all([balance(donor, blockNumber), balance(recipient, blockNumber)]);
   const proposal = planAgentTopup({ ...limits, donorBalance, recipientBalance });
   const report = { chainId, blockNumber, donor, recipient, token, donorBalance, recipientBalance, ...proposal };
-  if (mode === "--apply-local" && proposal.amount > 0n) {
-    const path = process.env.FLASHSQUAD_AGENT_KEYS;
-    assert.ok(path, "Set FLASHSQUAD_AGENT_KEYS to an owner-only file with the donor key");
-    const info = await stat(path);
-    assert.ok(info.isFile() && info.uid === process.getuid() && (info.mode & 0o077) === 0, "Agent keys must be owner-only");
-    const keys = JSON.parse(await readFile(path, "utf8"));
+  if (keys && proposal.amount > 0n) {
     const account = privateKeyToAccount(keys[donorRole]);
     assert.equal(account.address, donor, "Donor key does not match the on-chain payout role");
     const wallet = createWalletClient({ account, chain: foundry, transport });
@@ -95,6 +82,33 @@ async function main() {
     assert.equal(after - recipientBalance, proposal.amount, hash);
     Object.assign(report, { status: "TOPUP_SENT", hash, recipientBalanceAfter: after });
   }
+  return report;
+}
+
+async function main() {
+  const [filename, mode] = process.argv.slice(2);
+  assert.ok(filename && (process.argv.length === 3 || (process.argv.length === 4 && mode === "--apply-local")),
+    "Pass a top-up JSON file with optional --apply-local");
+  const config = JSON.parse(await readFile(filename, "utf8"));
+  const limits = readTopupLimits(config);
+  const url = new URL(process.env.FLASHSQUAD_AGENT_RPC_URL ?? "http://127.0.0.1:8545");
+  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  assert.ok(loopback || url.protocol === "https:", "Remote RPC must use HTTPS");
+  const transport = http(url.toString());
+  const client = createPublicClient({ transport });
+  const chainId = await client.getChainId();
+  assert.ok(chainId === baseSepolia.id || (chainId === foundry.id && loopback), "Use Base Sepolia or loopback Anvil");
+  assert.ok(mode !== "--apply-local" || (chainId === foundry.id && loopback), "Sending a top-up requires loopback Anvil");
+  let keys;
+  if (mode === "--apply-local") {
+    const path = process.env.FLASHSQUAD_AGENT_KEYS;
+    assert.ok(path, "Set FLASHSQUAD_AGENT_KEYS to an owner-only file with the donor key");
+    const info = await stat(path);
+    assert.ok(info.isFile() && info.uid === process.getuid() && (info.mode & 0o077) === 0, "Agent keys must be owner-only");
+    keys = JSON.parse(await readFile(path, "utf8"));
+  }
+  const report = await runAgentTopup({ client, transport, chainId, loopback, executor: config.executor, strategyId: config.strategyId,
+    donorRole: config.donorRole, recipientRole: config.recipientRole, asset: config.asset, limits, keys });
   console.log(JSON.stringify(report, (_, value) => typeof value === "bigint" ? value.toString() : value));
 }
 

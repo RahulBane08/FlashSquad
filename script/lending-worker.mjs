@@ -11,6 +11,7 @@ import { loadModularMarket, quoteModularSize, selectModularSearch, modularAbi } 
 import { signReviewedModularPlan } from "./modular-governance.mjs";
 import { createScoutRoutePolicy } from "./scout-route-policy.mjs";
 import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.mjs";
+import { checkTopupRoles, readTopupLimits, runAgentTopup } from "./agent-topup.mjs";
 
 const [filename, ...flags] = process.argv.slice(2);
 const replayFlags = flags.filter((flag) => /^--at-block=\d+$/.test(flag));
@@ -75,7 +76,16 @@ if (submit) {
   const dailyLimit = amount(config.submission, "dailyGasBudgetWei");
   assert.ok(feeCap > 0n && gas * feeCap <= dailyLimit && dailyLimit <= 9_000_000_000_000_000_000n, "Invalid gas budget");
   const abi = JSON.parse(await readFile(new URL("../node_modules/@bloxchain/contracts/artifacts/BasicAccount.json", import.meta.url), "utf8")).abi;
-  signer = { risk, exec, abi, feeCap, dailyLimit, scope: `${chainId}:${exec.account.address.toLowerCase()}`, outbox: openSubmissionOutbox(outboxFile) };
+  // Funding rules keep the agents running: e.g. the treasury refills Executor gas after failed attempts.
+  // The Executor never donates here, because the outbox owns its nonce.
+  const funding = (config.funding ?? []).map((rule) => {
+    checkTopupRoles(rule.donorRole, rule.recipientRole);
+    assert.ok(rule.donorRole !== "executor", "The worker's Executor cannot donate; its nonce belongs to the outbox");
+    assert.ok(keys[rule.donorRole], `Add the ${rule.donorRole} key to fund agents`);
+    return { donorRole: rule.donorRole, recipientRole: rule.recipientRole, asset: rule.asset, limits: readTopupLimits(rule) };
+  });
+  assert.ok(funding.length === 0 || chain === foundry, "Agent funding transfers run on loopback Anvil only for now");
+  signer = { funding, keys, risk, exec, abi, feeCap, dailyLimit, scope: `${chainId}:${exec.account.address.toLowerCase()}`, outbox: openSubmissionOutbox(outboxFile) };
 }
 
 const model = createScoutRoutePolicy();
@@ -122,6 +132,11 @@ async function tick() {
     return;
   }
   if (block.hash === last || block.number < fromBlock) return;
+  for (const rule of signer?.funding ?? []) {
+    const topup = await runAgentTopup({ client, transport, chainId, loopback, executor, strategyId: quotePolicy.strategyId,
+      ...rule, keys: signer.keys });
+    if (topup.status !== "FUNDED") report({ status: "AGENT_FUNDING", rule: `${rule.donorRole}->${rule.recipientRole}`, ...topup });
+  }
   const stable = chain === foundry || replayBlock !== null ? block : await client.getBlock({ blockTag: "finalized" });
   if (stable.number >= cursor) {
     finalized = await discoverBorrowers({ ...source, fromBlock: cursor, block: stable, known: finalized });
