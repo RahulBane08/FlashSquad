@@ -4,13 +4,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { readInnerOutcomes } from "@bloxchain/sdk";
 import { createPublicClient, createWalletClient, encodeFunctionData, getAddress, http, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { baseSepolia, foundry } from "viem/chains";
+import { baseSepolia, foundry, sepolia } from "viem/chains";
 import { discoverMorphoBorrowers, scanMorphoMarket } from "./morpho-scout.mjs";
 import { aaveBaseSepoliaPool, discoverAaveBorrowers, scanAaveMarket } from "./aave-scout.mjs";
 import { loadModularMarket, quoteModularSize, selectModularSearch, modularAbi } from "./modular-scout.mjs";
 import { signReviewedModularPlan } from "./modular-governance.mjs";
 import { createScoutRoutePolicy } from "./scout-route-policy.mjs";
 import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.mjs";
+import { verifyAgentIdentity } from "./ens-directory.mjs";
 import { checkTopupRoles, readTopupLimits, runAgentTopup } from "./agent-topup.mjs";
 
 const [filename, ...flags] = process.argv.slice(2);
@@ -46,6 +47,13 @@ const chainId = await client.getChainId();
 const chain = chainId === baseSepolia.id ? baseSepolia : chainId === foundry.id && loopback ? foundry : null;
 assert.ok(chain, "Use Base Sepolia or loopback Anvil");
 if (aave) assert.equal(chainId, baseSepolia.id, "Aave requires Base Sepolia or a fork of Base Sepolia");
+if (config.ens) {
+  // Opt-in: the agents' ENS names on Ethereum Sepolia must name the addresses this executor pays.
+  const ensClient = createPublicClient({ chain: sepolia,
+    transport: http(process.env.SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com", { timeout: 20_000 }) });
+  assert.equal(await ensClient.getChainId(), sepolia.id, "ENS identity check requires an Ethereum Sepolia RPC");
+  await verifyAgentIdentity({ ensClient, client, executor, namespace: config.ens.namespace });
+}
 
 function amount(config, field) {
   const value = config[field];

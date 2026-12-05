@@ -168,6 +168,8 @@ The modular harness can use official Morpho Blue artifacts locally through `FLAS
 
 `npm run worker:morpho -- /path/to/market.json --watch` polls one configured modular Morpho market and reports eligible routes. Omit `--watch` for a single pass. Node 22.13 or later is required for the SQLite outbox. Scout inference is optional and reuses an identical signal's last decision for up to 30 seconds.
 
+Add `"ens": { "namespace": "flashsquad.eth" }` to the config to check agent identity at startup. The worker resolves `scout`, `risk` and `exec` under that name on Ethereum Sepolia (`SEPOLIA_RPC_URL`, default PublicNode) and refuses to run unless they equal the executor's `recipients()` for Scout, Risk and Executor.
+
 Add `--submit` to enable on-chain execution on Anvil or Base Sepolia. Set `FLASHSQUAD_LOCAL_SIGNERS` to the owner-only Risk and Executor key file and `FLASHSQUAD_TX_OUTBOX` to an owner-only database outside the repository. All workers using the same Executor key must share the same database. Add a `submission` object with `maxFeePerGasWei` and `dailyGasBudgetWei` as decimal strings. The daily cap reserves the signed EVM execution-gas maximum for each attempt. Base data and other network fees must be covered by the route's cost assumptions.
 
 The worker saves the signed transaction before submission. A restart checks its hash and can resend the same bytes until the trade deadline. It records the Bloxchain inner outcome once the receipt is in a canonical safe block on Base Sepolia and permits one pending transaction per Executor. An expired transaction with unknown status stays pending for operator reconciliation. A completed or rejected attempt is deduplicated against its borrower and latest Borrow event.
