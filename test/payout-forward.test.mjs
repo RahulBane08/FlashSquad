@@ -24,21 +24,28 @@ const log = (abi, eventName, args, at) => {
 const eachAgent = 1_234n;
 const proposal = { scope: "84532:executor", deadline: 120n, day: "2026-12-05", gasCap: 1n, dailyLimit: 100n };
 
-function setup(t, { winner = "sniper", settle = "SETTLED" } = {}) {
+function setup(t, { winner = "sniper", settle = "SETTLED", recipient = winner === "sniper" ? sniper : null, settlements = 1 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "flashsquad-payout-"));
   const file = join(directory, "outbox.sqlite");
   const handles = [];
   const open = () => { const outbox = openSubmissionOutbox(file); handles.push(outbox); return outbox; };
   t.after(() => { for (const outbox of handles) outbox.close(); rmSync(directory, { recursive: true, force: true }); });
   const outbox = open();
-  outbox.claim("position", "worker");
-  const entry = outbox.enqueue({ ...proposal, id: "settlement", raw: "0xabcd", opportunity: "position", claim: "worker", winner });
-  if (settle) outbox.finish(entry.hash, settle);
+  const entries = Array.from({ length: settlements }, (_, index) => {
+    outbox.claim(`position-${index}`, "worker");
+    const entry = outbox.enqueue({ ...proposal, scope: `executor-${index}`, id: `settlement-${index}`, raw: `0xabcd0${index}`,
+      opportunity: `position-${index}`, claim: "worker", winner, payout: { payer: account.address, recipient } });
+    if (settle) outbox.finish(entry.hash, settle);
+    return entry;
+  });
+  const [entry] = entries;
   const chain = { sent: [], mempool: new Set(), receipts: new Map(), nonce: { pending: 5, latest: 5 }, balance: 10_000n,
     fees: { maxFeePerGas: 10n, maxPriorityFeePerGas: 1n }, failSend: false, signatures: 0 };
-  chain.receipts.set(entry.hash, { status: "success", blockNumber: 9n, logs: [log(settledAbi, "PlanSettled", {
-    strategyId: "0x" + "1".repeat(64), version: 1n, borrower: address("b"), principal: 1n, debt: 1n, donation: 0n, netSurplus: 1n,
-    costReserve: 0n, eachAgent, treasuryPayout: 0n }, executor)] });
+  for (const [index, { hash }] of entries.entries()) {
+    chain.receipts.set(hash, { status: "success", blockNumber: 9n, logs: [log(settledAbi, "PlanSettled", {
+      strategyId: "0x" + "1".repeat(64), version: 1n, borrower: address("b"), principal: 1n, debt: 1n, donation: 0n, netSurplus: 1n,
+      costReserve: 0n, eachAgent: eachAgent + BigInt(index), treasuryPayout: 0n }, executor)] });
+  }
   const client = {
     getTransactionReceipt: async ({ hash }) => {
       const receipt = chain.receipts.get(hash);
@@ -69,11 +76,10 @@ function setup(t, { winner = "sniper", settle = "SETTLED" } = {}) {
   const signer = { ...account, signTransaction: (tx) => { chain.signatures++; return account.signTransaction(tx); } };
   const run = async (box = outbox) => {
     const reports = [];
-    await runPayouts({ client, outbox: box, report: (value) => reports.push(value), recipients: { sniper }, account: signer,
-      chainId: 84532, feeCap: 50n });
+    await runPayouts({ client, outbox: box, report: (value) => reports.push(value), account: signer, chainId: 84532, feeCap: 50n });
     return reports;
   };
-  return { outbox, open, chain, client, mine, run, settlement: entry.hash, signer };
+  return { outbox, open, chain, client, mine, run, settlement: entry.hash, signer, entries };
 }
 
 test("a Sniper win is forwarded once, and every retry rebroadcasts the same signed bytes", async (t) => {
@@ -112,9 +118,9 @@ test("a restart after signing resends the journaled bytes instead of signing aga
 test("when two processes race for one payout, only one signature is journaled and broadcast", async (t) => {
   const { outbox, open, chain, client, signer } = setup(t);
   const other = open();
-  const [rowA] = outbox.payoutsDue();
-  const [rowB] = other.payoutsDue();
-  const forward = (box, row) => forwardPayout({ client, outbox: box, row, recipients: { sniper }, account: signer, chainId: 84532, feeCap: 50n });
+  const [rowA] = outbox.payoutsDue(account.address);
+  const [rowB] = other.payoutsDue(account.address);
+  const forward = (box, row) => forwardPayout({ client, outbox: box, row, account: signer, chainId: 84532, feeCap: 50n });
   assert.equal((await forward(outbox, rowA)).status, "PAYOUT_SENT");
   assert.equal((await forward(other, rowB)).status, "PAYOUT_TAKEN");
   assert.equal(chain.sent.length, 1);
@@ -123,9 +129,9 @@ test("when two processes race for one payout, only one signature is journaled an
 test("a baseline or Scout win forwards nothing, and a rejected settlement never pays", async (t) => {
   for (const winner of ["baseline", "scout"]) {
     const { outbox, chain, run, settlement } = setup(t, { winner });
-    assert.equal((await run())[0].status, "PAYOUT_NONE");
-    assert.deepEqual([chain.sent.length, chain.signatures, outbox.payoutOf(settlement).status], [0, 0, "NONE"]);
     assert.deepEqual(await run(), []);
+    assert.deepEqual([chain.sent.length, chain.signatures, outbox.payoutOf(settlement).status, outbox.payoutOf(settlement).agent],
+      [0, 0, "NONE", winner]);
   }
   const pending = setup(t, { settle: null }); // not final yet
   assert.deepEqual(await pending.run(), []);
@@ -159,24 +165,45 @@ test("a forward waits for Scout's in-flight transaction and for enough balance, 
   chain.fees.maxFeePerGas = 10n;
   const [sent] = await run();
   assert.equal(chain.signatures, 1);
-  mine(sent.hash, { from: account.address, to: sniper, value: eachAgent - 1n });
+  mine(sent.hash, { from: address("9"), to: sniper, value: eachAgent }); // the right amount, but not from Scout
   assert.equal((await run())[0].status, "PAYOUT_FAILED");
+  const short = setup(t);
+  const [shortSent] = await short.run();
+  short.mine(shortSent.hash, { from: account.address, to: sniper, value: eachAgent - 1n });
+  assert.equal((await short.run())[0].status, "PAYOUT_FAILED");
 });
 
 test("only the executor's Scout wallet may forward, and never to itself", async (t) => {
-  const { client, outbox, run } = setup(t);
+  const { client, run } = setup(t);
   const readContract = client.readContract;
   client.readContract = async (call) => (call.functionName === "recipients" ? [address("9"), risk, exec, treasury] : readContract(call));
   const [wrongKey] = await run();
   assert.equal(wrongKey.status, "PAYOUT_FAILED_STEP");
   assert.match(wrongKey.error, /not the executor's Scout wallet/);
-  client.readContract = readContract;
-  const [self] = await forwardPayoutTo(outbox, client, account.address);
-  assert.match(self.error, /is the Scout wallet/);
+  const self = setup(t, { recipient: account.address });
+  const [toSelf] = await self.run();
+  assert.match(toSelf.error, /is the Scout wallet/);
 });
 
-async function forwardPayoutTo(outbox, client, recipient) {
-  const reports = [];
-  await runPayouts({ client, outbox, report: (value) => reports.push(value), recipients: { sniper: recipient }, account, chainId: 84532, feeCap: 50n });
-  return reports;
-}
+test("the recipient and payer journaled with the settlement decide the forward, not the worker that runs it", async (t) => {
+  const { outbox, open, chain, client, run, settlement } = setup(t);
+  // Another worker with a different Scout key shares the outbox: it sees nothing and cannot touch the row.
+  const otherKey = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
+  const other = open();
+  assert.deepEqual(other.payoutsDue(otherKey.address), []);
+  await assert.rejects(forwardPayout({ client, outbox: other, row: outbox.payoutOf(settlement), account: otherKey, chainId: 84532, feeCap: 50n }),
+    /another Scout wallet/);
+  assert.equal(chain.signatures, 0);
+  const [sent] = await run(other);
+  assert.equal(sent.recipient, sniper);
+  assert.equal(outbox.payoutOf(settlement).payer, account.address);
+});
+
+test("two payouts of one Scout wallet can never be journaled with the same nonce", async (t) => {
+  const { outbox, chain, run, entries } = setup(t, { settlements: 2 });
+  // The node has not yet counted the first forward in the pending nonce.
+  const reports = await run();
+  assert.deepEqual(reports.map(({ status }) => status), ["PAYOUT_SENT", "PAYOUT_TAKEN"]);
+  assert.equal(chain.sent.length, 1);
+  assert.deepEqual(entries.map(({ hash }) => outbox.payoutOf(hash).status), ["SIGNED", "AWAITING"]);
+});

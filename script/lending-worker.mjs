@@ -175,7 +175,7 @@ async function tick() {
   const block = await client.getBlock(replayBlock === null ? { blockTag: "latest" } : { blockNumber: replayBlock });
   const pending = signer?.outbox.pending(signer.scope);
   if (signer?.payout) {
-    await runPayouts({ client, outbox: signer.outbox, recipients: signer.payout.recipients,
+    await runPayouts({ client, outbox: signer.outbox,
       report: (value) => {
         report(value);
         if (value.status === "PAYOUT_PAID" && recordTrack) recordTrack({ kind: "payout", hash: value.settlement });
@@ -285,6 +285,7 @@ async function tick() {
       deadline: best.trade.deadline,
       day: new Date(Number(block.timestamp) * 1_000).toISOString().slice(0, 10),
       gasCap: gas * fees.maxFeePerGas, dailyLimit: signer.dailyLimit,
+      payout: signer.payout && { payer: signer.payout.account.address, recipient: signer.payout.recipients[best.agent] ?? null },
     });
     if (entry) {
       const outcome = await recover(entry, block);

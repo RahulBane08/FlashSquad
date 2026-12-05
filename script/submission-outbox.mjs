@@ -43,11 +43,16 @@ export function openSubmissionOutbox(filename) {
       CREATE TABLE IF NOT EXISTS claims (opportunity TEXT PRIMARY KEY, id TEXT NOT NULL, at INTEGER NOT NULL);
       -- The winning agent of each settlement, and the forward of its share once the settlement is final.
       -- status: AWAITING -> SIGNED -> PAID | FAILED | STUCK, or AWAITING -> NONE (nothing to forward) | VOID (rejected).
+      -- payer and recipient are fixed by the worker that journaled the settlement; one payer nonce is used once.
       CREATE TABLE IF NOT EXISTS payouts (
         settlement TEXT PRIMARY KEY, agent TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'AWAITING',
-        recipient TEXT, token TEXT, amount TEXT, nonce INTEGER, hash TEXT UNIQUE, raw TEXT
+        payer TEXT, recipient TEXT, token TEXT, amount TEXT, nonce INTEGER, hash TEXT UNIQUE, raw TEXT
       );
     `);
+    if (!db.prepare("PRAGMA table_info(payouts)").all().some(({ name }) => name === "payer")) {
+      db.exec("ALTER TABLE payouts ADD COLUMN payer TEXT");
+    }
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS one_payout_per_nonce ON payouts(payer, nonce) WHERE nonce IS NOT NULL");
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -66,12 +71,12 @@ export function openSubmissionOutbox(filename) {
   const reserved = db.prepare("SELECT COALESCE(SUM(gasCap), 0) AS total FROM settlements WHERE scope = ? AND day = ?");
   reserved.setReadBigInts(true);
   const finish = db.prepare("UPDATE settlements SET status = ?, raw = NULL WHERE hash = ? AND status = 'PENDING'");
-  const expectPayout = db.prepare("INSERT OR IGNORE INTO payouts(settlement, agent) VALUES (?, ?)");
+  const expectPayout = db.prepare("INSERT OR IGNORE INTO payouts(settlement, agent, status, payer, recipient) VALUES (?, ?, ?, ?, ?)");
   const voidPayout = db.prepare("UPDATE payouts SET status = 'VOID' WHERE settlement = ? AND status = 'AWAITING'");
   const payoutsDue = db.prepare(`SELECT p.* FROM payouts p JOIN settlements s ON s.hash = p.settlement
-    WHERE s.status = 'SETTLED' AND p.status IN ('AWAITING', 'SIGNED') ORDER BY s.rowid`);
+    WHERE s.status = 'SETTLED' AND p.status IN ('AWAITING', 'SIGNED') AND p.payer = ? ORDER BY s.rowid`);
   const payoutOf = db.prepare("SELECT * FROM payouts WHERE settlement = ?");
-  const signPayout = db.prepare(`UPDATE payouts SET status = 'SIGNED', recipient = ?, token = ?, amount = ?, nonce = ?, hash = ?, raw = ?
+  const signPayout = db.prepare(`UPDATE payouts SET status = 'SIGNED', token = ?, amount = ?, nonce = ?, hash = ?, raw = ?
     WHERE settlement = ? AND status = 'AWAITING'`);
   const closePayout = db.prepare("UPDATE payouts SET status = ?, raw = NULL WHERE settlement = ? AND status = ?");
   return {
@@ -95,7 +100,8 @@ export function openSubmissionOutbox(filename) {
     },
     release: (opportunity, id) => { dropClaim.run(opportunity, id); },
     // With a position, only the worker that currently holds its claim may journal it.
-    enqueue: ({ id, scope, raw, deadline, day, gasCap, dailyLimit, opportunity = null, claim = null, winner = null }) => {
+    // payout: { payer, recipient } of the winner's share when this worker forwards it, or null.
+    enqueue: ({ id, scope, raw, deadline, day, gasCap, dailyLimit, opportunity = null, claim = null, winner = null, payout = null }) => {
       const hash = keccak256(raw);
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -105,7 +111,10 @@ export function openSubmissionOutbox(filename) {
           && insert.run(id, scope, hash, raw, String(deadline), day, gasCap, opportunity).changes === 1;
         if (accepted && opportunity) dropClaim.run(opportunity, claim);
         // The winner is journaled with the settlement, so a forward can never lose track of whom it pays.
-        if (accepted && winner) expectPayout.run(hash, winner);
+        if (accepted && winner) {
+          const forward = payout?.payer && payout?.recipient;
+          expectPayout.run(hash, winner, forward ? "AWAITING" : "NONE", forward ? payout.payer : null, forward ? payout.recipient : null);
+        }
         db.exec("COMMIT");
         return accepted ? { id, scope, raw, hash, deadline: String(deadline), status: "PENDING" } : null;
       } catch (error) {
@@ -118,11 +127,18 @@ export function openSubmissionOutbox(filename) {
       finish.run(status, hash);
       if (status === "REJECTED") voidPayout.run(hash);
     },
-    payoutsDue: () => payoutsDue.all(),
+    payoutsDue: (payer) => payoutsDue.all(payer),
     payoutOf: (settlement) => payoutOf.get(settlement),
     // Compare-and-set: only one process can move a payout from AWAITING to SIGNED, and the signed bytes are kept.
-    signPayout: (settlement, { recipient, token, amount, nonce, hash, raw }) =>
-      signPayout.run(recipient, token, String(amount), nonce, hash, raw, settlement).changes === 1,
+    // A nonce another payout of the same payer already holds is refused too.
+    signPayout: (settlement, { token, amount, nonce, hash, raw }) => {
+      try {
+        return signPayout.run(token, String(amount), nonce, hash, raw, settlement).changes === 1;
+      } catch (error) {
+        if (error?.code === "ERR_SQLITE_ERROR" && /UNIQUE constraint failed/.test(error.message)) return false;
+        throw error;
+      }
+    },
     closePayout: (settlement, status, from) => {
       assert.ok((from === "AWAITING" && status === "NONE") || (from === "SIGNED" && ["PAID", "FAILED", "STUCK"].includes(status)));
       return closePayout.run(status, settlement, from).changes === 1;

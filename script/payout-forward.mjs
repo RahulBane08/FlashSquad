@@ -30,16 +30,12 @@ async function broadcast(client, raw, hash) {
   }
 }
 
-// Advances one payout by at most one step. recipients maps an agent name to the address it is paid at; a winner with
-// no entry (the baseline, or Scout itself) has nothing to forward.
-export async function forwardPayout({ client, outbox, row, recipients, account, chainId, feeCap }) {
-  const { settlement } = row;
-  if (row.status === "SIGNED") return reconcilePayout({ client, outbox, row, account });
-  const recipient = recipients[row.agent];
-  if (!recipient) {
-    outbox.closePayout(settlement, "NONE", "AWAITING");
-    return { status: "PAYOUT_NONE", settlement, agent: row.agent };
-  }
+// Advances one payout by at most one step. The payer (Scout wallet) and recipient were journaled with the settlement by
+// the worker that won it, so another worker sharing the outbox can never redirect the share.
+export async function forwardPayout({ client, outbox, row, account, chainId, feeCap }) {
+  const { settlement, recipient } = row;
+  if (getAddress(row.payer) !== getAddress(account.address)) throw new Error("This payout belongs to another Scout wallet");
+  if (row.status === "SIGNED") return reconcilePayout({ client, outbox, row });
   const receipt = await client.getTransactionReceipt({ hash: settlement });
   const [settled] = parseEventLogs({ abi: settledAbi, eventName: "PlanSettled", logs: receipt.logs });
   if (!settled) throw new Error("No PlanSettled event in the settlement receipt");
@@ -71,20 +67,20 @@ export async function forwardPayout({ client, outbox, row, recipients, account, 
     maxFeePerGas: feeCap, maxPriorityFeePerGas: fees.maxPriorityFeePerGas < feeCap ? fees.maxPriorityFeePerGas : feeCap,
   });
   const hash = keccak256(raw);
-  if (!outbox.signPayout(settlement, { recipient: getAddress(recipient), token: getAddress(token), amount, nonce, hash, raw })) {
+  if (!outbox.signPayout(settlement, { token: getAddress(token), amount, nonce, hash, raw })) {
     return { status: "PAYOUT_TAKEN", settlement };
   }
   await broadcast(client, raw, hash);
   return { status: "PAYOUT_SENT", settlement, agent: row.agent, recipient: getAddress(recipient), amount, hash };
 }
 
-export async function reconcilePayout({ client, outbox, row, account }) {
+export async function reconcilePayout({ client, outbox, row }) {
   const { settlement, hash, raw } = row;
   const receipt = await present(() => client.getTransactionReceipt({ hash }), TransactionReceiptNotFoundError);
   if (receipt) {
     const paid = receipt.status === "success" && parseEventLogs({ abi: erc20Abi, eventName: "Transfer",
       logs: receipt.logs.filter((log) => getAddress(log.address) === getAddress(row.token)) })
-      .some(({ args }) => args.from === getAddress(account.address) && args.to === row.recipient && args.value === BigInt(row.amount));
+      .some(({ args }) => args.from === getAddress(row.payer) && args.to === getAddress(row.recipient) && args.value === BigInt(row.amount));
     const status = paid ? "PAID" : "FAILED";
     outbox.closePayout(settlement, status, "SIGNED");
     return { status: `PAYOUT_${status}`, settlement, agent: row.agent, hash };
@@ -93,11 +89,11 @@ export async function reconcilePayout({ client, outbox, row, account }) {
     return { status: "PAYOUT_PENDING", settlement, hash };
   }
   // Another transaction used this nonce, so these bytes can never be mined. Re-signing is left to an operator.
-  const confirmed = await client.getTransactionCount({ address: account.address, blockTag: "latest" });
+  const confirmed = await client.getTransactionCount({ address: row.payer, blockTag: "latest" });
   if (confirmed > row.nonce) {
     // Our own transaction may have been mined after the first receipt check.
     if (await present(() => client.getTransactionReceipt({ hash }), TransactionReceiptNotFoundError)) {
-      return reconcilePayout({ client, outbox, row, account });
+      return reconcilePayout({ client, outbox, row });
     }
     outbox.closePayout(settlement, "STUCK", "SIGNED");
     return { status: "PAYOUT_STUCK", settlement, hash, nonce: row.nonce };
@@ -109,7 +105,7 @@ export async function reconcilePayout({ client, outbox, row, account }) {
 
 // Runs every due payout once; a failure is reported and never stops the worker.
 export async function runPayouts({ outbox, report, ...parameters }) {
-  for (const row of outbox.payoutsDue()) {
+  for (const row of outbox.payoutsDue(parameters.account.address)) {
     try {
       report(await forwardPayout({ outbox, row, ...parameters }));
     } catch (error) {
