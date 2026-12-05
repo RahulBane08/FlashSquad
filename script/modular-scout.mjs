@@ -84,10 +84,9 @@ export function simulateModularPlan({ client, executor, account }, plan, blockNu
 export const hintSimulationBudget = 2;
 export const hintArbInputMultiple = 4n;
 
-export async function selectModularSearch(context, chooseRoute) {
-  const defaults = { source: "rules", routes: routeIds, hints: [] };
-  if (!chooseRoute) return defaults;
-  const { client, manager, ids, block, loanFirst } = context;
+// The pool gap at the quote block: how much more collateral costs in the alternative pool than in the sale pool.
+export async function readPoolSignal(context) {
+  const { client, manager, ids, keys, block, loanFirst } = context;
   // v4-core StateLibrary maps the pool state at keccak256(abi.encode(poolId, uint256(6))).
   const prices = await Promise.all(ids.map(async (id) => {
     const slot = keccak256(encodeAbiParameters(poolSlot, [id, 6n]));
@@ -98,11 +97,20 @@ export async function selectModularSearch(context, chooseRoute) {
     return sqrt * sqrt;
   }));
   const [sale, alternative] = loanFirst ? prices.slice().reverse() : prices;
-  if (sale === 0n || alternative === 0n) return defaults;
-  const premiumBps = (alternative - sale) * 10_000n / sale;
+  if (sale === 0n || alternative === 0n) return null;
+  return { binding: hintBinding(context), premiumBps: (alternative - sale) * 10_000n / sale,
+    saleFeePips: keys?.[0]?.fee, alternativeFeePips: keys?.[1]?.fee };
+}
+
+export async function selectModularSearch(context, chooseRoute) {
+  const defaults = { source: "rules", routes: routeIds, hints: [] };
+  if (!chooseRoute) return defaults;
+  const signal = await readPoolSignal(context);
+  if (!signal) return defaults;
+  const { premiumBps } = signal;
   const choice = await chooseRoute({ alternativeCollateralPremiumBps: premiumBps.toString() });
   if (!routeIds.includes(choice?.routeId)) return defaults;
-  const binding = hintBinding(context);
+  const { binding } = signal;
   return { source: "workers-ai", ...choice, premiumBps, routes: routeIds,
     hints: binding ? [{ agent: "sniper", binding, routeId: choice.routeId }] : [] };
 }

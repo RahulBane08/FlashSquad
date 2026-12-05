@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createScoutRoutePolicy, createWorkersAi } from "../script/scout-route-policy.mjs";
-import { createBackgroundAgent, createScoutPriorityPolicy, planCandidates, scoutHints, scoutInputKey } from "../script/swarm.mjs";
+import { createWorkersAi } from "../script/scout-route-policy.mjs";
+import { quoteModularSize, readPoolSignal } from "../script/modular-scout.mjs";
+import { createBackgroundAgent, createScoutPriorityPolicy, createSniperPolicy, planCandidates, scoutHints, scoutInputKey,
+  sniperHints, sniperInputKey } from "../script/swarm.mjs";
 
 const binding = { chainId: 84532, strategyId: "0x" + "c".repeat(64), version: 3n, blockNumber: 42n };
 const env = { FLASHSQUAD_SCOUT_AI: "1", CLOUDFLARE_ACCOUNT_ID: "a".repeat(32), CLOUDFLARE_API_TOKEN: "dummy" };
@@ -75,15 +77,15 @@ test("Scout and Sniper share one daily model cap", async () => {
   let requested = 0;
   const ai = createWorkersAi({ ...env, FLASHSQUAD_SCOUT_AI_DAILY_CALLS: "2" }, async (_, options) => {
     requested++;
-    return reply(JSON.parse(options.body).max_tokens === 36 ? { routeId: "direct" } : { order: [0], sizeBps: 10000 });
+    return reply(JSON.parse(options.body).max_tokens === 40 ? { routeId: "sale-first", sizeBps: 20000 } : { order: [0], sizeBps: 10000 });
   });
-  const sniper = createScoutRoutePolicy(env, undefined, undefined, ai);
+  const sniper = createSniperPolicy(ai);
   const scout = createScoutPriorityPolicy(ai);
   const positions = [{ ...position(1, 10n), collateral: 1n, healthFactorBps: 1n }];
   assert.ok(await scout({ binding, positions }));
-  assert.ok(await sniper({}));
+  assert.ok(await sniper({ binding, premiumBps: 300n }));
   assert.equal(await scout({ binding, positions }), null);
-  assert.equal(await sniper({}), null);
+  assert.equal(await sniper({ binding, premiumBps: 300n }), null);
   assert.equal(requested, 2);
 });
 
@@ -117,4 +119,68 @@ test("Scout hints from an old snapshot or an older position state add nothing", 
   assert.equal(count([{ ...hint, binding: { ...binding, version: 2n } }]), 8);
   assert.equal(count([{ ...hint, borrower: undefined }]), 8);
   assert.equal(count([]), 8);
+});
+
+const signalOf = (premiumBps, blockNumber = 42n) => ({ binding: { ...binding, blockNumber }, premiumBps, saleFeePips: 500, alternativeFeePips: 2500 });
+
+test("Sniper proposes a direction and a sized arb leg, and nothing outside its menu", async () => {
+  const answers = [{ routeId: "alternative-first", sizeBps: 40000 }, { routeId: "none", sizeBps: 5000 },
+    { routeId: "direct", sizeBps: 5000 }, { routeId: "sale-first", sizeBps: 10000 }];
+  let sent;
+  const sniper = createSniperPolicy(createWorkersAi(env, async (_, options) => { sent = JSON.parse(options.body); return reply(answers.shift()); }));
+  assert.deepEqual(await sniper(signalOf(-450n, 40n)), { routeId: "alternative-first", sizeBps: 40000, observedBlock: 40n, outputTokens: 9 });
+  assert.deepEqual(JSON.parse(sent.messages[1].content), { premiumBps: "-450", saleFeePips: 500, alternativeFeePips: 2500 });
+  assert.equal(await sniper(signalOf(1n)), null); // none
+  assert.equal(await sniper(signalOf(1n)), null); // direct has no arb leg
+  assert.equal(await sniper(signalOf(1n)), null); // 1x is already the baseline
+});
+
+test("the Sniper key ignores the block but not the gap, fees or strategy version", () => {
+  const key = sniperInputKey(signalOf(300n));
+  assert.equal(sniperInputKey(signalOf(300n, 99n)), key);
+  assert.notEqual(sniperInputKey(signalOf(301n)), key);
+  assert.notEqual(sniperInputKey({ ...signalOf(300n), alternativeFeePips: 3000 }), key);
+  assert.notEqual(sniperInputKey({ ...signalOf(300n), binding: { ...binding, version: 4n } }), key);
+});
+
+test("a Sniper proposal adds a sized arb leg that can win, and is dropped once the gap changes", async () => {
+  const ai = createWorkersAi(env, async () => reply({ routeId: "sale-first", sizeBps: 40000 }));
+  const sniper = createBackgroundAgent({ produce: createSniperPolicy(ai), keyOf: sniperInputKey });
+  const prices = ["0x64", "0x50"];
+  let read = 0;
+  const simulated = [];
+  const context = { ...binding, block: { number: 42n, timestamp: 1000n, hash: "pinned" }, loanFirst: true,
+    ids: ["0x" + "a".repeat(64), "0x" + "b".repeat(64)], keys: [{ fee: 500, id: "sale" }, { fee: 2500, id: "alternative" }],
+    client: {
+      readContract: async ({ blockNumber }) => { assert.equal(blockNumber, 42n); return prices[read++]; },
+      simulateContract: async ({ args: [route] }) => {
+        simulated.push(route);
+        return { result: { debt: 100n, netSurplus: route.steps[1]?.amountIn === 40n ? 50n : route.steps.length === 3 ? 20n : 10n } };
+      },
+    } };
+  delete context.blockNumber;
+  const signal = await readPoolSignal(context);
+  assert.equal(signal.premiumBps, 5625n);
+  assert.deepEqual(signal.binding, binding);
+  sniper.observe(signal);
+  await sniper.settled();
+  const costs = { minimumNet: 5n, baseCost: 0n, combinedCost: 0n, arbInput: 10n, deadlineSeconds: 120n, loanBufferBps: 0n };
+  const hints = sniperHints(sniper.latest(signal), signal, costs.arbInput);
+  assert.deepEqual(hints.map(({ agent, routeId, arbInput, observedBlock }) => [agent, routeId, arbInput, observedBlock]),
+    [["sniper", "sale-first", 40n, 42n]]);
+  const result = await quoteModularSize(context, { borrower: "fixture", principal: 100n, seizedAssets: 120n }, costs,
+    { routes: [], hints });
+  assert.equal(simulated.length, 4);
+  assert.equal(result.agent, "sniper");
+  assert.equal(result.expectedNet, 50n);
+  // A later block with the same gap reuses the answer, bound to that block; a new gap gets nothing until Sniper answers it.
+  const later = { ...signal, binding: { ...binding, blockNumber: 50n } };
+  assert.equal(sniperHints(sniper.latest(later), later, 10n)[0].binding.blockNumber, 50n);
+  assert.deepEqual(sniperHints(sniper.latest({ ...signal, premiumBps: 10n }), { ...signal, premiumBps: 10n }, 10n), []);
+});
+
+test("an empty pool gives no Sniper signal", async () => {
+  const context = { ...binding, block: { number: 42n }, loanFirst: false, ids: ["0x" + "a".repeat(64), "0x" + "b".repeat(64)],
+    client: { readContract: async () => "0x0" } };
+  assert.equal(await readPoolSignal(context), null);
 });

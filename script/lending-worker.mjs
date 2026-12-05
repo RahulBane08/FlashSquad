@@ -7,11 +7,12 @@ import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia, foundry, sepolia } from "viem/chains";
 import { discoverMorphoBorrowers, scanMorphoMarket } from "./morpho-scout.mjs";
 import { aaveBaseSepoliaPool, discoverAaveBorrowers, scanAaveMarket } from "./aave-scout.mjs";
-import { loadModularMarket, quoteModularSize, selectModularSearch, modularAbi } from "./modular-scout.mjs";
+import { loadModularMarket, quoteModularSize, readPoolSignal, modularAbi } from "./modular-scout.mjs";
 import { signReviewedModularPlan } from "./modular-governance.mjs";
 import { hintBinding, opportunityKey } from "./agent-hints.mjs";
-import { createBackgroundAgent, createScoutPriorityPolicy, planCandidates, scoutHints, scoutInputKey } from "./swarm.mjs";
-import { createScoutRoutePolicy, createWorkersAi } from "./scout-route-policy.mjs";
+import { createBackgroundAgent, createScoutPriorityPolicy, createSniperPolicy, planCandidates, scoutHints, scoutInputKey,
+  sniperHints, sniperInputKey } from "./swarm.mjs";
+import { createWorkersAi, routeIds } from "./scout-route-policy.mjs";
 import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.mjs";
 import { createTrackRecorder, recordSettlement, verifyAgentIdentity } from "./ens-directory.mjs";
 import { checkTopupRoles, readTopupLimits, runAgentTopup, runFundingRules } from "./agent-topup.mjs";
@@ -102,21 +103,14 @@ if (submit) {
 }
 
 const ai = createWorkersAi();
-const model = createScoutRoutePolicy(process.env, fetch, Date.now, ai);
 // Scout ranks liquidatable positions in the background; the tick never waits for it.
 const scoutPolicy = createScoutPriorityPolicy(ai);
 const scout = scoutPolicy && createBackgroundAgent({ produce: scoutPolicy, keyOf: scoutInputKey,
   onError: (error) => report({ status: "SCOUT_AGENT_FAILED", error: error?.message ?? String(error) }) });
-let lastModelChoice;
-const chooseRoute = model && (async (signal) => {
-  const premium = signal.alternativeCollateralPremiumBps;
-  if (lastModelChoice?.premium === premium && Date.now() - lastModelChoice.at < 30_000) {
-    return lastModelChoice.choice;
-  }
-  const choice = await model(signal);
-  lastModelChoice = { premium, choice, at: Date.now() };
-  return choice;
-});
+// Sniper sizes an extra arbitrage leg from the pool gap, also in the background.
+const sniperPolicy = createSniperPolicy(ai);
+const sniper = sniperPolicy && createBackgroundAgent({ produce: sniperPolicy, keyOf: sniperInputKey,
+  onError: (error) => report({ status: "SNIPER_AGENT_FAILED", error: error?.message ?? String(error) }) });
 const report = (value) => console.log(JSON.stringify({ chainId, ...value }, (_, item) => typeof item === "bigint" ? String(item) : item));
 const discoverBorrowers = aave ? discoverAaveBorrowers : discoverMorphoBorrowers;
 const source = aave ? { client, pool: aave.pool, pair } : { client, morpho, marketId };
@@ -195,7 +189,11 @@ async function tick() {
   scout?.observe(scoutInput);
   const candidates = planCandidates({ opportunities: eligible, current, partialSizes: Boolean(aave),
     hints: scoutHints(scout?.latest(scoutInput), scoutInput) });
-  const search = await selectModularSearch(context, chooseRoute);
+  const signal = sniper ? await readPoolSignal(context) : null;
+  if (signal) sniper.observe(signal);
+  const hints = sniperHints(signal && sniper.latest(signal), signal, costs.arbInput);
+  const search = { source: hints.length ? "sniper" : "rules", routes: routeIds, hints,
+    ...(signal && { premiumBps: signal.premiumBps }) };
   let best;
   for (const { borrower, sizes, agent } of candidates) {
     for (const size of sizes) {
