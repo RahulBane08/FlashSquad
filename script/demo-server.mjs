@@ -20,6 +20,7 @@ const staticFiles = new Map([
   ["/app.mjs", ["app.mjs", "text/javascript; charset=utf-8"]],
   ["/receipt.json", ["receipt.json", "application/json; charset=utf-8"]],
   ["/combined.json", ["combined.json", "application/json; charset=utf-8"]],
+  ["/worker.json", ["worker.json", "application/json; charset=utf-8"]],
 ]);
 let scratch;
 let executing = false;

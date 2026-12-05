@@ -26,6 +26,17 @@ const receipt = (id, value, environment) => {
   target.replaceChildren(link);
 };
 let explanationScenario;
+async function displayWorkerProof() {
+  const response = await fetch("./worker.json");
+  if (!response.ok) return;
+  const proof = await response.json();
+  if (proof.chainId !== 84532 || proof.environment !== "base-sepolia-seeded-morpho") return;
+  receipt("worker-borrow", proof.borrowHash, "base-sepolia");
+  receipt("worker-settlement", proof.hash, "base-sepolia");
+  byId("worker-payout").textContent = `${format(proof.payout.donation)} demo USDC donated to LPs in a seeded market.`;
+  byId("worker-proof").hidden = false;
+}
+
 function display(data, recorded) {
   const p = data.payout;
   const split = data.surplusSplit;
@@ -57,6 +68,7 @@ function display(data, recorded) {
 
 const isLocal = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 const api = new URL("/api/demo", location.href);
+displayWorkerProof().catch(() => {});
 try {
   const recent = await fetch("./receipt.json");
   if (!recent.ok) throw new Error("No recorded receipt");
