@@ -22,7 +22,7 @@ import { signReviewedModularPlan } from "./modular-governance.mjs";
 import { createScoutRoutePolicy } from "./scout-route-policy.mjs";
 import { scanMorphoMarket } from "./morpho-scout.mjs";
 import { compareFixtureLiquidation } from "./liquidation-scout.mjs";
-import { resolveAgentDirectory } from "./ens-directory.mjs";
+import { paidRoles, resolveAgentDirectory } from "./ens-directory.mjs";
 
 const productName = process.env.DEMO_NAME ?? "FlashSquad";
 const network = process.env.DEMO_NETWORK ?? "local";
@@ -163,7 +163,7 @@ async function demo(client, url) {
   });
   const discovered = namespace ? await resolveAgentDirectory(ensClient, namespace) : null;
   if (discovered) {
-    for (const [role, profile] of Object.entries(discovered)) {
+    for (const [role, profile] of paidRoles.map((role) => [role, discovered[role]])) {
       const expected = keys[role === "exec" ? "executor" : role].address.toLowerCase();
       assert.equal(profile.address?.toLowerCase(), expected, `ENS address mismatch for ${profile.name}`);
       assert.ok(profile.context && profile.web, `Incomplete agent record for ${profile.name}`);

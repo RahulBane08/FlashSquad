@@ -82,7 +82,8 @@ export async function reconcilePayout({ client, outbox, row }) {
       logs: receipt.logs.filter((log) => getAddress(log.address) === getAddress(row.token)) })
       .some(({ args }) => args.from === getAddress(row.payer) && args.to === getAddress(row.recipient) && args.value === BigInt(row.amount));
     const status = paid ? "PAID" : "FAILED";
-    outbox.closePayout(settlement, status, "SIGNED");
+    // Only the worker that closes the row reports it, so a shared outbox records each payout in ENS once.
+    if (!outbox.closePayout(settlement, status, "SIGNED")) return { status: "PAYOUT_CLOSED_ELSEWHERE", settlement, hash };
     return { status: `PAYOUT_${status}`, settlement, agent: row.agent, hash };
   }
   if (await present(() => client.getTransaction({ hash }), TransactionNotFoundError)) {

@@ -19,7 +19,7 @@ const encodeLog = (eventName, args, at) => {
   const data = event.inputs.filter((input) => !input.indexed);
   return { address: at, topics: encodeEventTopics({ abi, eventName, args }), data: encodeAbiParameters(data, data.map((input) => args[input.name])) };
 };
-const settledReceipt = { status: "success", transactionHash: settlementHash, blockNumber: 9n, logs: [encodeLog("PlanSettled", {
+const settledReceipt = { status: "success", transactionHash: settlementHash, blockNumber: 9n, transactionIndex: 3, logs: [encodeLog("PlanSettled", {
   strategyId: `0x${"1".repeat(64)}`, version: 1n, borrower: address("b"), principal: 1n, debt: 1n, donation: 80n, netSurplus: 1n,
   costReserve: 0n, eachAgent: 5n, treasuryPayout: 2n }, executor)] };
 const names = ["scout", "risk", "exec", "sniper"].map((role) => `${role}.${namespace}`);
@@ -97,7 +97,8 @@ test("a paid forward is recorded on the Sniper's name and totals accumulate per 
 });
 
 test("a trace verifies the winner and follows a Sniper payout to the exact transfer", async () => {
-  const forward = (value, to = sniper, from = scout) => ({ status: "success", logs: [encodeLog("Transfer", { from, to, value }, usdc)] });
+  const forward = (value, to = sniper, from = scout, at = { blockNumber: 10n, transactionIndex: 0 }) => ({ status: "success", ...at,
+    logs: [encodeLog("Transfer", { from, to, value }, usdc)] });
   const setup = async (winner, receipts, paidScout) => {
     const { ensClient, wallet } = ens({ scout, risk, exec, sniper });
     await recordSettlement({ ensClient, client: chainClient({}), wallet, namespace, receipt: settledReceipt, winner });
@@ -117,6 +118,15 @@ test("a trace verifies the winner and follows a Sniper payout to the exact trans
   const impostor = await setup("sniper", { [forwardHash]: forward(5n, sniper, address("9")) }, address("9"));
   assert.deepEqual([impostor.payout.verified, impostor.scoutPaid, impostor.verified], [true, false, false]);
   assert.equal((await setup("sniper", { [forwardHash]: { ...forward(5n), status: "reverted" } })).verified, false);
+  // The forward must follow the settlement.
+  assert.equal((await setup("sniper", { [forwardHash]: forward(5n, sniper, scout, { blockNumber: 8n, transactionIndex: 9 }) })).verified, false);
+  assert.equal((await setup("sniper", { [forwardHash]: forward(5n, sniper, scout, { blockNumber: 9n, transactionIndex: 3 }) })).verified, false);
+  assert.equal((await setup("sniper", { [forwardHash]: forward(5n, sniper, scout, { blockNumber: 9n, transactionIndex: 4 }) })).verified, true);
+  // Exactly one transfer from Scout: an extra one alongside the exact amount does not verify.
+  const extra = forward(5n);
+  extra.logs.push(encodeLog("Transfer", { from: scout, to: sniper, value: 2n }, usdc));
+  assert.equal((await setup("sniper", { [forwardHash]: extra })).verified, false);
+  assert.equal((await setup("snpier", {})).verified, false); // an unknown winner name
   const baseline = await setup("baseline", {});
   assert.deepEqual([baseline.winner, baseline.verified, baseline.payout], ["baseline", true, undefined]);
   assert.equal((await setup(undefined, {})).verified, false); // no winner recorded

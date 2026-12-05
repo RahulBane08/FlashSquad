@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { readInnerOutcomes } from "@bloxchain/sdk";
 import { createPublicClient, decodeFunctionData, http, parseAbiItem, parseEventLogs } from "viem";
 import { baseSepolia, sepolia } from "viem/chains";
-import { resolveAgentDirectory } from "./ens-directory.mjs";
+import { paidRoles, resolveAgentDirectory } from "./ens-directory.mjs";
 import { baseNetworkFee } from "./base-network-fee.mjs";
 
 const load = (relative) => JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8"));
@@ -114,7 +114,8 @@ const directory = namespace ? await resolveAgentDirectory(createPublicClient({
   transport: http(process.env.SEPOLIA_RPC_URL ?? networks.sepolia.rpc),
 }), namespace) : null;
 if (directory) {
-  for (const [role, record] of Object.entries(directory)) {
+  // The executor pays Scout, Risk and Executor; Sniper is paid by Scout's forward and is not in this receipt.
+  for (const [role, record] of paidRoles.map((role) => [role, directory[role]])) {
     assert.equal(record.address?.toLowerCase(), actors[role].toLowerCase(), `ENS address mismatch for ${record.name}`);
     assert.ok(record.context && record.web, `Missing text records for ${record.name}`);
   }

@@ -131,13 +131,18 @@ export async function traceSettlement({ ensClient, client, namespace, settlement
   const winner = await ensClient.getEnsText({ name: directory.scout.name, key: winnerKey(chainId, settlement) });
   const scoutPaid = Boolean(directory.scout.address) && getAddress(directory.scout.address) === getAddress(paidScout);
   const trace = { settlement, chainId, winner, agents: directory, eachAgent: settled.args.eachAgent, token: loan, scoutPaid };
-  if (winner !== "sniper") return { ...trace, verified: Boolean(winner) && scoutPaid };
+  if (winner !== "sniper") return { ...trace, verified: ["baseline", "scout"].includes(winner) && scoutPaid };
   const forward = directory.sniper.address && await ensClient.getEnsText({ name: directory.sniper.name, key: payoutKey(chainId, settlement) });
   if (!forward) return { ...trace, verified: false, payout: null };
   const paid = await client.getTransactionReceipt({ hash: forward });
-  const moved = paid.status === "success" && parseEventLogs({ abi: transferAbi, eventName: "Transfer",
-    logs: paid.logs.filter((log) => getAddress(log.address) === getAddress(loan)) }).some(({ args }) =>
-    args.from === getAddress(paidScout) && args.to === getAddress(directory.sniper.address) && args.value === settled.args.eachAgent);
+  // The forward must come after the settlement and move exactly one eachAgent from Scout, all of it to Sniper.
+  const after = paid.blockNumber > receipt.blockNumber
+    || (paid.blockNumber === receipt.blockNumber && paid.transactionIndex > receipt.transactionIndex);
+  const fromScout = parseEventLogs({ abi: transferAbi, eventName: "Transfer",
+    logs: paid.logs.filter((log) => getAddress(log.address) === getAddress(loan)) })
+    .filter(({ args }) => args.from === getAddress(paidScout));
+  const moved = paid.status === "success" && after && fromScout.length === 1
+    && fromScout[0].args.to === getAddress(directory.sniper.address) && fromScout[0].args.value === settled.args.eachAgent;
   return { ...trace, payout: { hash: forward, verified: moved }, verified: scoutPaid && moved };
 }
 

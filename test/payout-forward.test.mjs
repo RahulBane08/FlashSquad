@@ -115,6 +115,18 @@ test("a restart after signing resends the journaled bytes instead of signing aga
   assert.equal(chain.signatures, 1);
 });
 
+test("when two workers reconcile one mined forward, only one reports it paid", async (t) => {
+  const { outbox, open, mine, client, signer, settlement } = setup(t);
+  const [sent] = await (async () => { const r = []; await runPayouts({ client, outbox, report: (v) => r.push(v), account: signer, chainId: 84532, feeCap: 50n }); return r; })();
+  mine(sent.hash);
+  const other = open();
+  const [rowA] = outbox.payoutsDue(account.address);
+  const [rowB] = other.payoutsDue(account.address);
+  const forward = (box, row) => forwardPayout({ client, outbox: box, row, account: signer, chainId: 84532, feeCap: 50n });
+  assert.deepEqual([(await forward(outbox, rowA)).status, (await forward(other, rowB)).status], ["PAYOUT_PAID", "PAYOUT_CLOSED_ELSEWHERE"]);
+  assert.equal(outbox.payoutOf(settlement).status, "PAID");
+});
+
 test("when two processes race for one payout, only one signature is journaled and broadcast", async (t) => {
   const { outbox, open, chain, client, signer } = setup(t);
   const other = open();
