@@ -31,7 +31,9 @@ async function rpc(method, params = []) {
 async function main() {
   const chain = await rpc("eth_chainId");
   if (BigInt(chain) !== 11155111n) throw new Error("RPC is not on Ethereum Sepolia");
-  const block = await rpc("eth_blockNumber");
+  // Pin a finalized height so all calls can read the same state through a load-balanced RPC.
+  const { number: block } = (await rpc("eth_getBlockByNumber", ["finalized", false])) ?? {};
+  if (!/^0x[0-9a-f]+$/i.test(block ?? "")) throw new Error("RPC did not return a finalized block");
   const code = await Promise.all(Object.entries(addresses).map(async ([name, address]) => {
     const runtime = await rpc("eth_getCode", [address, block]);
     return [name, { address, bytes: (runtime.length - 2) / 2 }];

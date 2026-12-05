@@ -27,6 +27,7 @@ contract FlashLiquidationExecutorTest is Test {
     FixtureToken private loan;
     FixtureToken private collateral;
     FixtureLender private lender;
+    PoolModifyLiquidityTest private lp;
     FlashLiquidationExecutor private liquidator;
     FlashLiquidationExecutor.Trade private trade;
 
@@ -47,7 +48,7 @@ contract FlashLiquidationExecutorTest is Test {
         uint160 price = uint160(1 << 96);
         manager.initialize(sale, price);
         manager.initialize(alternative, price);
-        PoolModifyLiquidityTest lp = new PoolModifyLiquidityTest(manager);
+        lp = new PoolModifyLiquidityTest(manager);
         loan.approve(address(lp), type(uint256).max);
         collateral.approve(address(lp), type(uint256).max);
         ModifyLiquidityParams memory position = ModifyLiquidityParams(-6000, 6000, 100_000 ether, bytes32(0));
@@ -79,6 +80,32 @@ contract FlashLiquidationExecutorTest is Test {
         assertEq(loan.balanceOf(address(liquidator)), 0);
         assertEq(collateral.balanceOf(address(liquidator)), 0);
         assertEq(loan.allowance(address(liquidator), address(lender)), 0);
+    }
+
+    function testDonationFollowsActiveLiquidity() public {
+        (PoolKey memory sale,) = liquidator.poolKeys();
+        ModifyLiquidityParams memory smaller = ModifyLiquidityParams(-6000, 6000, 50_000 ether, bytes32(uint256(1)));
+        ModifyLiquidityParams memory inactive = ModifyLiquidityParams(1_000, 2_000, 10_000 ether, bytes32(uint256(2)));
+        lp.modifyLiquidity(sale, smaller, "");
+        lp.modifyLiquidity(sale, inactive, "");
+
+        vm.prank(GOVERNED);
+        uint256 donation = liquidator.executeLiquidation(trade).donation;
+        assertGt(donation, 1 ether);
+
+        smaller.liquidityDelta = 0;
+        inactive.liquidityDelta = 0;
+        uint256 largeRebate = _collectLoan(sale, ModifyLiquidityParams(-6000, 6000, 0, bytes32(0)));
+        uint256 smallRebate = _collectLoan(sale, smaller);
+        assertApproxEqAbs(largeRebate, smallRebate * 2, 1);
+        assertApproxEqAbs(largeRebate + smallRebate, donation, 2);
+        assertEq(_collectLoan(sale, inactive), 0);
+    }
+
+    function _collectLoan(PoolKey memory pool, ModifyLiquidityParams memory position) private returns (uint256) {
+        uint256 beforeClaim = loan.balanceOf(address(this));
+        lp.modifyLiquidity(pool, position, "");
+        return loan.balanceOf(address(this)) - beforeClaim;
     }
 
     function testRollsBackPositionBelowMinimum() public {
