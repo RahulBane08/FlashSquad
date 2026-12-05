@@ -80,14 +80,16 @@ export function openSubmissionOutbox(filename) {
       }
     },
     release: (opportunity, id) => { dropClaim.run(opportunity, id); },
-    enqueue: ({ id, scope, raw, deadline, day, gasCap, dailyLimit, opportunity = null }) => {
+    // With a position, only the worker that currently holds its claim may journal it.
+    enqueue: ({ id, scope, raw, deadline, day, gasCap, dailyLimit, opportunity = null, claim = null }) => {
       const hash = keccak256(raw);
       db.exec("BEGIN IMMEDIATE");
       try {
         const available = dailyLimit - reserved.get(scope, day).total;
-        const accepted = gasCap > 0n && gasCap <= available
+        const holder = opportunity && claimOf.get(opportunity);
+        const accepted = gasCap > 0n && gasCap <= available && (!opportunity || (holder && holder.id === claim))
           && insert.run(id, scope, hash, raw, String(deadline), day, gasCap, opportunity).changes === 1;
-        if (accepted && opportunity) dropClaim.run(opportunity, id);
+        if (accepted && opportunity) dropClaim.run(opportunity, claim);
         db.exec("COMMIT");
         return accepted ? { id, scope, raw, hash, deadline: String(deadline), status: "PENDING" } : null;
       } catch (error) {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { readInnerOutcomes } from "@bloxchain/sdk";
@@ -72,6 +73,7 @@ const costs = {
 assert.ok(costs.minimumNet > 0n && costs.arbInput > 0n && costs.combinedCost >= costs.baseCost, "Invalid route budget");
 
 const gas = 2_300_000n;
+const workerToken = randomUUID();
 let signer;
 if (submit) {
   const keyFile = process.env.FLASHSQUAD_LOCAL_SIGNERS;
@@ -217,8 +219,9 @@ async function tick() {
     report({ status: best ? "QUOTED" : "BELOW_FLOOR", blockNumber: block.number, discovery: search, quote: best });
     return;
   }
-  // Claim the position before Risk signs, so two strategies or agents sharing this outbox never both sign it.
-  const claimId = opportunityId(best.trade.borrower);
+  // Claim the position before Risk signs, so two workers, strategies or agents sharing this outbox never both sign it.
+  // The claim names this process, so even an identical worker cannot renew or release it.
+  const claimId = `${opportunityId(best.trade.borrower)}#${workerToken}`;
   const claimKey = positionKey(best.trade.borrower);
   if (!signer.outbox.claim(claimKey, claimId)) {
     last = block.hash;
@@ -244,7 +247,7 @@ async function tick() {
     const raw = await signer.exec.signTransaction({ to: context.account, data, nonce, gas,
       maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas, type: "eip1559" });
     entry = signer.outbox.enqueue({
-      id: opportunityId(best.trade.borrower), opportunity: positionKey(best.trade.borrower), scope: signer.scope, raw,
+      id: opportunityId(best.trade.borrower), opportunity: claimKey, claim: claimId, scope: signer.scope, raw,
       deadline: best.trade.deadline,
       day: new Date(Number(block.timestamp) * 1_000).toISOString().slice(0, 10),
       gasCap: gas * fees.maxFeePerGas, dailyLimit: signer.dailyLimit,

@@ -88,11 +88,14 @@ test("one position is submitted once across strategies, and old outbox files gai
   assert.equal(outbox.get("legacy").status, "SETTLED");
   const opportunity = "pool|loan/collateral|borrower|0xlog:1";
   assert.equal(outbox.claimed(opportunity), false);
-  assert.ok(outbox.enqueue({ ...proposal, opportunity }));
+  assert.equal(outbox.enqueue({ ...proposal, opportunity, claim: "worker-a" }), null); // not claimed yet
+  assert.ok(outbox.claim(opportunity, "worker-a"));
+  assert.ok(outbox.enqueue({ ...proposal, opportunity, claim: "worker-a" }));
   assert.equal(outbox.claimed(opportunity), true);
   assert.equal(outbox.claimed("pool|loan/collateral|borrower|0xlog:2"), false);
   // Another strategy (another id and signer) quoting the same position is not journaled.
-  assert.equal(outbox.enqueue({ ...proposal, id: "strategy-b:position", scope: "84532:other", raw: "0x5678", opportunity }), null);
+  assert.equal(outbox.enqueue({ ...proposal, id: "strategy-b:position", scope: "84532:other", raw: "0x5678", opportunity,
+    claim: "worker-b" }), null);
   assert.equal(outbox.get("strategy-b:position"), undefined);
 });
 
@@ -114,8 +117,13 @@ test("a position is claimed before Risk signs, released when nothing is journale
   assert.equal(outbox.claim(position, "strategy-a", now + 2 + claimTtlMs - 1), false);
   assert.equal(outbox.claimed(position, now + 2 + claimTtlMs), false);
   assert.equal(outbox.claim(position, "strategy-a", now + 2 + claimTtlMs), true);
-  // Once journaled, the position is closed to every strategy, even after the claim would have lapsed.
-  assert.ok(outbox.enqueue({ ...proposal, id: "strategy-a", opportunity: position }));
+  // A holder whose claim lapsed and was taken over cannot journal.
+  assert.equal(outbox.claim(position, "strategy-b", now + 2 + 2 * claimTtlMs), true);
+  assert.equal(outbox.enqueue({ ...proposal, id: "strategy-a", opportunity: position, claim: "strategy-a" }), null);
+  assert.equal(outbox.get("strategy-a"), undefined);
+  // Once the holder journals, the position is closed to every strategy, even after the claim would have lapsed.
+  assert.ok(outbox.enqueue({ ...proposal, id: "strategy-b", opportunity: position, claim: "strategy-b" }));
+  assert.equal(outbox.claimed(position, now + 10 * claimTtlMs), true);
   assert.equal(outbox.claimed(position, now + 10 * claimTtlMs), true);
   assert.equal(outbox.claim(position, "strategy-b", now + 10 * claimTtlMs), false);
   assert.equal(outbox.claim(position, "strategy-a", now + 10 * claimTtlMs), false);
