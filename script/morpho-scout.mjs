@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { getAddress, parseAbi, parseAbiItem, zeroAddress } from "viem";
+
+const borrowEvent = parseAbiItem(
+  "event Borrow(bytes32 indexed id,address caller,address indexed onBehalf,address indexed receiver,uint256 assets,uint256 shares)",
+);
+const morphoAbi = parseAbi([
+  "function idToMarketParams(bytes32) view returns (address loanToken,address collateralToken,address oracle,address irm,uint256 lltv)",
+  "function accrueInterest((address loanToken,address collateralToken,address oracle,address irm,uint256 lltv) marketParams)",
+  "function market(bytes32) view returns (uint128 totalSupplyAssets,uint128 totalSupplyShares,uint128 totalBorrowAssets,uint128 totalBorrowShares,uint128 lastUpdate,uint128 fee)",
+  "function position(bytes32,address) view returns (uint256 supplyShares,uint128 borrowShares,uint128 collateral)",
+]);
+const oracleAbi = parseAbi(["function price() view returns (uint256)"]);
+
+export async function scanMorphoMarket({ client, morpho, marketId, fromBlock, block }) {
+  assert.ok(block.hash && fromBlock >= 0n && fromBlock <= block.number, "Invalid scan block range");
+  const [loanToken, collateralToken, oracle, irm, lltv] = await client.readContract({
+    address: morpho, abi: morphoAbi, functionName: "idToMarketParams", args: [marketId], blockNumber: block.number,
+  });
+  assert.notEqual(loanToken, zeroAddress, "Unknown Morpho market");
+
+  const borrowers = new Set();
+  for (let start = fromBlock; start <= block.number; start += 2_000n) {
+    const end = start + 1_999n;
+    const logs = await client.getLogs({
+      address: morpho, event: borrowEvent, args: { id: marketId }, fromBlock: start,
+      toBlock: end < block.number ? end : block.number, strict: true,
+    });
+    for (const log of logs) borrowers.add(getAddress(log.args.onBehalf));
+  }
+
+  const accounts = [...borrowers];
+  const positions = [];
+  for (let offset = 0; offset < accounts.length; offset += 20) {
+    const batch = accounts.slice(offset, offset + 20);
+    const [_, market, price, ...snapshot] = await client.multicall({
+      blockNumber: block.number, deployless: true, allowFailure: false, batchSize: 0,
+      contracts: [
+        { address: morpho, abi: morphoAbi, functionName: "accrueInterest", args: [{ loanToken, collateralToken, oracle, irm, lltv }] },
+        { address: morpho, abi: morphoAbi, functionName: "market", args: [marketId] },
+        { address: oracle, abi: oracleAbi, functionName: "price" },
+        ...batch.map((borrower) => ({
+          address: morpho, abi: morphoAbi, functionName: "position", args: [marketId, borrower],
+        })),
+      ],
+    });
+    const [, , totalBorrowAssets, totalBorrowShares] = market;
+    for (const [index, [, shares, collateral]] of snapshot.entries()) {
+      if (shares === 0n) continue;
+      // Morpho Blue rounds debt up and applies the LLTV after rounding collateral value down.
+      const denominator = totalBorrowShares + 1_000_000n;
+      const debt = (shares * (totalBorrowAssets + 1n) + denominator - 1n) / denominator;
+      const maxBorrow = ((collateral * price / 10n ** 36n) * lltv) / 10n ** 18n;
+      positions.push({ borrower: batch[index], collateral, debt, maxBorrow, liquidatable: debt > maxBorrow });
+    }
+  }
+
+  const canonical = await client.getBlock({ blockNumber: block.number });
+  assert.equal(canonical.hash, block.hash, "Morpho snapshot changed during scan");
+  return { marketId, fromBlock, blockNumber: block.number, blockHash: block.hash, discovered: accounts.length, positions };
+}

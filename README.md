@@ -51,7 +51,7 @@ The local desk can explain either demo route after settlement. Run it without cr
   FLASHSQUAD_LOCAL_AI=1 npm run demo:desk
   ```
 
-- **Cloudflare Workers AI.** Export `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in your shell, then run `npm run demo:desk`. FlashSquad uses Llama 3.3 70B FP8 Fast. The free allowance is 10,000 Neurons per day and resets at midnight UTC. [REST API](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) · [Pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
+- **Cloudflare Workers AI.** Export `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in your shell, then run `npm run demo:desk`. For a Git-ignored `.env.workers-ai.local`, start the desk with `node --env-file=.env.workers-ai.local script/demo-server.mjs`. FlashSquad uses Llama 3.3 70B FP8 Fast. The free allowance is 10,000 Neurons per day and resets at midnight UTC. [REST API](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) · [Pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
 
 ## Per-strategy payout
 
@@ -121,6 +121,12 @@ npm run scout:testnet -- --recorded --combined
 ```
 
 The recorded mode reads the state just before each verified settlement. The CLI uses the two recorded Base Sepolia fixture deployments. It has no wallet, signing or transaction submission path. The selected route parameters and estimated surplus use fixture token units. Discovery across real Morpho lending markets is a separate integration.
+
+### Morpho Blue market discovery
+
+`npm run scout:morpho -- /path/to/market.json` scans one approved Morpho Blue market using its `Borrow` events. The JSON config contains `morpho`, `marketId`, and `fromBlock` (a decimal string). Start at market creation for full borrower coverage. The default RPC is local Anvil. Set `MORPHO_SCOUT_RPC_URL` to use a compatible Base Sepolia RPC.
+
+The reader simulates interest accrual and reads the oracle, market and positions in one call per batch at the same block. It reports each open position's debt, borrowing limit, and whether it is liquidatable. The JavaScript scanner does not submit transactions. Trade sizing and venue comparison for discovered Morpho positions remain separate from this health check. Tested on Anvil against [Morpho Blue `e9df9fba`](https://github.com/morpho-org/morpho-blue/commit/e9df9fba6288dec1323ad10d57e915f9089098ec).
 
 ## Liquidation route decision
 
