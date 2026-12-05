@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { ContractFunctionRevertedError, encodeAbiParameters, isAddressEqual, keccak256, parseAbi, parseAbiParameters, zeroAddress } from "viem";
 import { selectLiquidationRoute } from "./liquidation-selector.mjs";
 import { routeIds } from "./scout-route-policy.mjs";
+import { hintBinding, hintIsFresh } from "./agent-hints.mjs";
 
 const pool = "(address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks)";
 const policyTuple = `(address adapter,address loan,address collateral,${pool} rebatePool,(uint16 lpBps,uint16 agentsBps,uint16 treasuryBps) split,uint64 version,bool enabled)`;
@@ -33,7 +34,7 @@ const poolSlot = parseAbiParameters("bytes32,uint256");
 const idOf = (key) => keccak256(encodeAbiParameters(keyTypes, [key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks]));
 const revertName = (error) => error.walk?.((cause) => cause instanceof ContractFunctionRevertedError)?.data?.errorName;
 
-export async function loadModularMarket({ client, executor, strategyId, morpho, marketId, aave, salePool, alternativePool, block, marketCollateral }) {
+export async function loadModularMarket({ chainId, client, executor, strategyId, morpho, marketId, aave, salePool, alternativePool, block, marketCollateral }) {
   const read = (functionName, args) => client.readContract({
     address: executor, abi: modularAbi, functionName, args, blockNumber: block.number,
   });
@@ -56,7 +57,7 @@ export async function loadModularMarket({ client, executor, strategyId, morpho, 
     Promise.all((aave ? ["pool"] : ["lender", "marketId"]).map(adapter)),
   ]);
   assert.ok(approved.every(Boolean), "Scout pool is outside the strategy");
-  const context = { client, executor, account, manager, strategyId, version: strategy.version, keys, ids, block,
+  const context = { chainId, client, executor, account, manager, strategyId, version: strategy.version, keys, ids, block,
     loanFirst: isAddressEqual(salePool.currency0, strategy.loan) };
   if (aave) {
     assert.ok(isAddressEqual(strategy.loan, aave.loan) && isAddressEqual(strategy.collateral, aave.collateral)
@@ -101,7 +102,9 @@ export async function selectModularSearch(context, chooseRoute) {
   const premiumBps = (alternative - sale) * 10_000n / sale;
   const choice = await chooseRoute({ alternativeCollateralPremiumBps: premiumBps.toString() });
   if (!routeIds.includes(choice?.routeId)) return defaults;
-  return { source: "workers-ai", ...choice, premiumBps, routes: routeIds, hints: [{ routeId: choice.routeId }] };
+  const binding = hintBinding(context);
+  return { source: "workers-ai", ...choice, premiumBps, routes: routeIds,
+    hints: binding ? [{ agent: "sniper", binding, routeId: choice.routeId }] : [] };
 }
 
 export async function quoteModularSize(context, { borrower, seizedAssets, principal }, costs, search) {
@@ -115,8 +118,9 @@ export async function quoteModularSize(context, { borrower, seizedAssets, princi
   const candidates = routeIds.map((routeId) => ({ routeId, arbInput: routeId === "direct" ? 0n : costs.arbInput }));
   const seen = new Set(candidates.map(({ routeId, arbInput }) => `${routeId}:${arbInput}`));
   let budget = hintSimulationBudget;
+  const current = hintBinding(context);
   for (const hint of search.hints ?? []) {
-    if (!routeIds.includes(hint?.routeId)) continue;
+    if (!hintIsFresh(hint, current) || !routeIds.includes(hint.routeId)) continue;
     const arbInput = hint.routeId === "direct" ? 0n : hint.arbInput ?? costs.arbInput;
     if (typeof arbInput !== "bigint" || arbInput > costs.arbInput * hintArbInputMultiple
       || (hint.routeId !== "direct" && arbInput <= 0n)) continue;

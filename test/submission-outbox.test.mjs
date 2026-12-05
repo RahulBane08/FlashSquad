@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -71,4 +71,27 @@ test("a second process cannot reserve a second pending nonce or exceed the gas b
   assert.equal(second.enqueue({ ...other, gasCap: proposal.gasCap }), null);
   assert.equal(second.enqueue({ ...proposal, raw: "0x9012", gasCap: 1n }), null);
   assert.equal(second.enqueue(other).status, "PENDING");
+});
+
+test("one position is submitted once across strategies, and old outbox files gain the claim column", async (t) => {
+  const filename = fixture(t);
+  const { DatabaseSync } = await import("node:sqlite");
+  const legacy = new DatabaseSync(filename);
+  legacy.exec(`CREATE TABLE settlements (id TEXT PRIMARY KEY, scope TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, raw TEXT,
+    deadline TEXT NOT NULL, day TEXT NOT NULL, gasCap INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING')`);
+  legacy.prepare("INSERT INTO settlements(id, scope, hash, raw, deadline, day, gasCap, status) VALUES (?, ?, ?, NULL, '1', ?, 1, 'SETTLED')")
+    .run("legacy", "84532:executor", keccak256("0x99"), proposal.day);
+  legacy.close();
+  chmodSync(filename, 0o600);
+  const outbox = openSubmissionOutbox(filename);
+  t.after(() => outbox.close());
+  assert.equal(outbox.get("legacy").status, "SETTLED");
+  const opportunity = "pool|loan/collateral|borrower|0xlog:1";
+  assert.equal(outbox.claimed(opportunity), false);
+  assert.ok(outbox.enqueue({ ...proposal, opportunity }));
+  assert.equal(outbox.claimed(opportunity), true);
+  assert.equal(outbox.claimed("pool|loan/collateral|borrower|0xlog:2"), false);
+  // Another strategy (another id and signer) quoting the same position is not journaled.
+  assert.equal(outbox.enqueue({ ...proposal, id: "strategy-b:position", scope: "84532:other", raw: "0x5678", opportunity }), null);
+  assert.equal(outbox.get("strategy-b:position"), undefined);
 });

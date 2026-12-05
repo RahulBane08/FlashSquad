@@ -36,7 +36,7 @@ let outcome = {};
 if (modular) {
   const { strategyId, executor, salePool, alternativePool } = quotePolicy;
   assert.match(strategyId, /^0x[0-9a-f]{64}$/i, "Invalid strategy ID");
-  const context = await loadModularMarket({
+  const context = await loadModularMarket({ chainId,
     client, executor: getAddress(executor), strategyId, morpho: morphoAddress, marketId, salePool, alternativePool, block, marketCollateral: result.collateralToken,
   });
   const costs = Object.fromEntries(["minimumNet", "baseCost", "combinedCost", "arbInput"].map((name) => {

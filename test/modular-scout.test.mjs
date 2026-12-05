@@ -5,6 +5,8 @@ import { loadModularMarket, quoteModularSize, reviewModularPlan, selectModularSe
 import { createScoutRoutePolicy, routeIds } from "../script/scout-route-policy.mjs";
 
 const block = { number: 42n, timestamp: 1000n, hash: "pinned" };
+const bound = { chainId: 84532, strategyId: "0x" + "C".repeat(64), version: 3n };
+const binding = { chainId: 84532, strategyId: "0x" + "c".repeat(64), version: 3n, blockNumber: 42n };
 
 test("enabled inference changes the simulation shortlist and keeps the direct comparison", async () => {
   let requested = 0;
@@ -23,10 +25,11 @@ test("enabled inference changes the simulation shortlist and keeps the direct co
     assert.equal(blockNumber, 42n);
     return ["0x64", "0x50"][pool++];
   } };
-  const context = { client, ids: ["0x" + "a".repeat(64), "0x" + "b".repeat(64)], loanFirst: true, block };
+  const context = { ...bound, client, ids: ["0x" + "a".repeat(64), "0x" + "b".repeat(64)], loanFirst: true, block };
   const result = await selectModularSearch(context, choose);
   assert.deepEqual(result.routes, routeIds);
-  assert.deepEqual(result.hints, [{ routeId: "sale-first" }]);
+  assert.deepEqual(result.hints, [{ agent: "sniper", routeId: "sale-first",
+    binding: { chainId: 84532, strategyId: "0x" + "c".repeat(64), version: 3n, blockNumber: 42n } }]);
   assert.equal(result.source, "workers-ai");
   assert.equal(result.outputTokens, 8);
   assert.equal(requested, 1);
@@ -144,7 +147,7 @@ test("Aave Scout checks the configured pool and token pair at one block", async 
 });
 
 const hintCosts = { minimumNet: 5n, baseCost: 0n, combinedCost: 0n, arbInput: 10n, deadlineSeconds: 120n, loanBufferBps: 0n };
-const hintMarket = (netOf, simulated) => ({ ids: ["0x" + "a".repeat(64), "0x" + "b".repeat(64)], loanFirst: true, block,
+const hintMarket = (netOf, simulated) => ({ ...bound, ids: ["0x" + "a".repeat(64), "0x" + "b".repeat(64)], loanFirst: true, block,
   keys: [{ id: "sale" }, { id: "alternative" }], client: {
     readContract: async () => "0x64",
     simulateContract: async ({ args: [route] }) => {
@@ -184,7 +187,7 @@ test("hints add sized candidates within their own budget and never replace the b
     { routeId: "alternative-first", arbInput: 41n }, // above 4x the configured arb input
     { routeId: "alternative-first", arbInput: 30n }, // added: second and last hint simulation
     { routeId: "alternative-first", arbInput: 31n }, // over budget
-  ];
+  ].map((hint) => ({ binding, ...hint }));
   const result = await quoteModularSize(context, position, hintCosts, { routes: ["direct"], hints });
   const inputs = simulated.map((route) => route.steps[1]?.amountIn ?? 0n);
   assert.deepEqual(inputs, [0n, 10n, 10n, 25n, 30n]);
@@ -204,11 +207,31 @@ test("a failing hint simulation drops only that hint and keeps the baseline quot
     return route.steps.length === 3 ? 20n : 10n;
   }, simulated);
   const result = await quoteModularSize(context, { borrower: "fixture", principal: 100n, seizedAssets: 120n }, hintCosts,
-    { hints: [{ routeId: "sale-first", arbInput: 25n }] });
+    { hints: [{ binding, routeId: "sale-first", arbInput: 25n }] });
   assert.equal(simulated.length, routeIds.length + 1);
   assert.equal(result.mode, "LIQUIDATION_PLUS_ARB");
   assert.equal(result.expectedNet, 20n);
   const failing = hintMarket((route) => { if (route.steps.length === 1) throw new Error("baseline call timed out"); return 20n; }, []);
   await assert.rejects(quoteModularSize(failing, { borrower: "fixture", principal: 100n, seizedAssets: 120n }, hintCosts, { hints: [] }),
     /baseline call timed out/);
+});
+
+test("hints bound to another chain, strategy, version or an old snapshot add no simulation", async () => {
+  const position = { borrower: "fixture", principal: 100n, seizedAssets: 120n };
+  const quoted = async (hintBinding, context = {}) => {
+    const simulated = [];
+    await quoteModularSize({ ...hintMarket(() => 10n, simulated), ...context }, position, hintCosts,
+      { hints: [{ binding: hintBinding, routeId: "sale-first", arbInput: 25n }] });
+    return simulated.length - routeIds.length;
+  };
+  assert.equal(await quoted(binding), 1);
+  assert.equal(await quoted({ ...binding, blockNumber: 37n }), 1); // five blocks old
+  assert.equal(await quoted({ ...binding, blockNumber: 36n }), 0); // six blocks old
+  assert.equal(await quoted({ ...binding, blockNumber: 43n }), 0); // from a later snapshot
+  assert.equal(await quoted({ ...binding, chainId: 1 }), 0);
+  assert.equal(await quoted({ ...binding, strategyId: "0x" + "d".repeat(64) }), 0);
+  assert.equal(await quoted({ ...binding, version: 2n }), 0);
+  assert.equal(await quoted({ ...binding, blockNumber: 42 }), 0);
+  assert.equal(await quoted(undefined), 0);
+  assert.equal(await quoted(binding, { chainId: undefined }), 0); // the quote itself is unbound
 });

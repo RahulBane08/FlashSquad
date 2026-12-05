@@ -28,24 +28,31 @@ export function openSubmissionOutbox(filename) {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_signer ON settlements(scope) WHERE status = 'PENDING';
   `);
+  // One submission per position (lender + market + borrower + state), across strategies and agents.
+  if (!db.prepare("PRAGMA table_info(settlements)").all().some(({ name }) => name === "opportunity")) {
+    db.exec("ALTER TABLE settlements ADD COLUMN opportunity TEXT");
+  }
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS one_submission_per_opportunity ON settlements(opportunity) WHERE opportunity IS NOT NULL");
   const get = db.prepare("SELECT id, scope, hash, raw, deadline, status FROM settlements WHERE id = ?");
   const pending = db.prepare("SELECT id, scope, hash, raw, deadline, status FROM settlements WHERE scope = ? AND status = 'PENDING'");
   const insert = db.prepare(
-    "INSERT OR IGNORE INTO settlements(id, scope, hash, raw, deadline, day, gasCap) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    "INSERT OR IGNORE INTO settlements(id, scope, hash, raw, deadline, day, gasCap, opportunity) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   );
+  const claimed = db.prepare("SELECT 1 FROM settlements WHERE opportunity = ?");
   const reserved = db.prepare("SELECT COALESCE(SUM(gasCap), 0) AS total FROM settlements WHERE scope = ? AND day = ?");
   reserved.setReadBigInts(true);
   const finish = db.prepare("UPDATE settlements SET status = ?, raw = NULL WHERE hash = ? AND status = 'PENDING'");
   return {
     get: (id) => get.get(id),
     pending: (scope) => pending.get(scope),
-    enqueue: ({ id, scope, raw, deadline, day, gasCap, dailyLimit }) => {
+    claimed: (opportunity) => Boolean(claimed.get(opportunity)),
+    enqueue: ({ id, scope, raw, deadline, day, gasCap, dailyLimit, opportunity = null }) => {
       const hash = keccak256(raw);
       db.exec("BEGIN IMMEDIATE");
       try {
         const available = dailyLimit - reserved.get(scope, day).total;
         const accepted = gasCap > 0n && gasCap <= available
-          && insert.run(id, scope, hash, raw, String(deadline), day, gasCap).changes === 1;
+          && insert.run(id, scope, hash, raw, String(deadline), day, gasCap, opportunity).changes === 1;
         db.exec("COMMIT");
         return accepted ? { id, scope, raw, hash, deadline: String(deadline), status: "PENDING" } : null;
       } catch (error) {

@@ -38,7 +38,7 @@ if (strategyFlags.length) {
     return [name, BigInt(value)];
   }));
   assert.ok(costs.minimumNet > 0n && costs.arbInput > 0n && costs.combinedCost >= costs.baseCost, "Invalid quote policy");
-  const context = await loadModularMarket({
+  const context = await loadModularMarket({ chainId: baseSepolia.id,
     client, executor: getAddress(policy.executor), strategyId: policy.strategyId, aave: { pool, loan: pair[0], collateral: pair[1] },
     salePool: policy.salePool, alternativePool: policy.alternativePool, block,
   });

@@ -487,7 +487,7 @@ async function demo(client, url) {
       }
 
       const quoteBlock = await client.getBlock();
-      const context = await loadModularMarket({
+      const context = await loadModularMarket({ chainId: chain.id,
         client, executor, strategyId, morpho: lender, marketId, salePool: poolA, alternativePool: poolB, block: quoteBlock,
       });
       const search = await selectModularSearch(context, createScoutRoutePolicy());

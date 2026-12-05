@@ -9,6 +9,7 @@ import { discoverMorphoBorrowers, scanMorphoMarket } from "./morpho-scout.mjs";
 import { aaveBaseSepoliaPool, discoverAaveBorrowers, scanAaveMarket } from "./aave-scout.mjs";
 import { loadModularMarket, quoteModularSize, selectModularSearch, modularAbi } from "./modular-scout.mjs";
 import { signReviewedModularPlan } from "./modular-governance.mjs";
+import { opportunityKey } from "./agent-hints.mjs";
 import { createScoutRoutePolicy } from "./scout-route-policy.mjs";
 import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.mjs";
 import { createTrackRecorder, recordSettlement, verifyAgentIdentity } from "./ens-directory.mjs";
@@ -165,8 +166,10 @@ async function tick() {
   const opportunities = aave ? scan.positions.filter((position) => position.liquidatable)
     .map(({ borrower, debtInReserve, collateralInReserve }) => ({ borrower, debt: debtInReserve,
       sizes: [{ principal: debtInReserve, seizedAssets: collateralInReserve }] })) : scan.positions;
-  const candidates = opportunities.filter(({ borrower, sizes }) =>
-    sizes?.length && anchors.get(borrower) && !signer?.outbox.get(opportunityId(borrower)))
+  const positionKey = (borrower) => opportunityKey({ lender: aave ? aave.pool : morpho,
+    market: aave ? `${aave.loan}/${aave.collateral}` : marketId, borrower, state: anchors.get(borrower) });
+  const candidates = opportunities.filter(({ borrower, sizes }) => sizes?.length && anchors.get(borrower)
+    && !signer?.outbox.get(opportunityId(borrower)) && !signer?.outbox.claimed(positionKey(borrower)))
     .sort((a, b) => a.debt > b.debt ? -1 : a.debt < b.debt ? 1 : 0).slice(0, 8);
   if (candidates.length === 0) {
     last = block.hash;
@@ -174,7 +177,7 @@ async function tick() {
     return;
   }
   const context = await loadModularMarket({
-    client, executor, strategyId: quotePolicy.strategyId, aave, morpho, marketId, salePool: quotePolicy.salePool,
+    chainId, client, executor, strategyId: quotePolicy.strategyId, aave, morpho, marketId, salePool: quotePolicy.salePool,
     alternativePool: quotePolicy.alternativePool, block, marketCollateral: scan.collateralToken,
   });
   const search = await selectModularSearch(context, chooseRoute);
@@ -208,7 +211,8 @@ async function tick() {
   const raw = await signer.exec.signTransaction({ to: context.account, data, nonce, gas,
     maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas, type: "eip1559" });
   const entry = signer.outbox.enqueue({
-    id: opportunityId(best.trade.borrower), scope: signer.scope, raw, deadline: best.trade.deadline,
+    id: opportunityId(best.trade.borrower), opportunity: positionKey(best.trade.borrower), scope: signer.scope, raw,
+    deadline: best.trade.deadline,
     day: new Date(Number(block.timestamp) * 1_000).toISOString().slice(0, 10),
     gasCap: gas * fees.maxFeePerGas, dailyLimit: signer.dailyLimit,
   });
