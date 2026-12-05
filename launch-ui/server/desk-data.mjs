@@ -1,0 +1,109 @@
+import { formatUnits } from "viem";
+import { agentList, displayToken, executor } from "./base-source.mjs";
+
+const chain = "Base Sepolia";
+const format = (value, token) => formatUnits(BigInt(value), token.decimals);
+const recentLimit = 40;
+
+function captureView(record) {
+  const { amounts, loan, collateral, id, protocol, timestamp, winner, block, hash } = record;
+  const token = displayToken(loan);
+  const market = `${collateral.symbol}/${token}`;
+  const steps = record.plan?.steps ?? record.swaps;
+  const route = steps === 1 ? "liquidation_only" : steps > 1 ? "combined" : null;
+  const routeDescription = record.plan ? `The Risk-approved plan contained ${steps} Uniswap v4 swap ${steps === 1 ? "leg" : "legs"}.`
+    : route === "combined" ? "The receipt contains multiple executor swaps in Uniswap v4."
+    : route === "liquidation_only" ? "The receipt contains one executor swap in Uniswap v4." : "The route breakdown is unavailable.";
+  const split = [
+    ["lp", amounts.donation], [winner, amounts.eachAgent], ["risk", amounts.eachAgent],
+    ["executor", amounts.eachAgent], ["treasury", amounts.treasuryPayout],
+  ].filter(([, amount]) => BigInt(amount) > 0n)
+    .map(([recipient, amount]) => ({ recipient, token, amount: format(amount, loan) }));
+  const timeline = [
+    { agent: "executor", kind: "confirmed", message: `${protocol} liquidation confirmed at block ${block}.` },
+    ...(winner === "sniper" ? [{ agent: "sniper", kind: "paid", message: "The executor paid the Sniper share on-chain." }] : []),
+    { agent: "split", kind: "payout", message: `${format(amounts.donation, loan)} ${token} rebated to active LPs.` },
+  ].map((entry) => ({ ...entry, ts: timestamp, source: "seeded", capture_id: id }));
+  return {
+    id, source: "seeded", status: "confirmed", chain, protocol, market, settled_at: timestamp,
+    borrower: { address: record.borrower }, collateral: { token: collateral.symbol },
+    debt: { amount: format(amounts.debt, loan), token },
+    selected_route: route,
+    selection_reason: routeDescription,
+    routes: {},
+    ...(record.pool ? { rebate_pool: record.pool } : {}),
+    ...(record.plan ? { min_surplus: { amount: format(record.plan.minimum, loan), token } } : {}),
+    sniper: { outcome: winner === "sniper" ? "proposed_better" : null, summary: "Inference and rejected quotes are not recorded in the receipt." },
+    risk: { decision: "approved", reason: "The governed executor settled the approved plan." },
+    executor: {
+      state: "confirmed", block, tx_hash: hash,
+      execution_gas_eth: formatUnits(BigInt(record.executionGasWei), 18),
+      network_fee_eth: record.networkFeeWei == null ? null : formatUnits(BigInt(record.networkFeeWei), 18),
+      cost_reserve: { amount: format(amounts.costReserve, loan), token },
+      summary: "The transaction and payout were verified at a safe block.",
+    },
+    surplus: { amount: format(amounts.netSurplus, loan), token }, split, timeline,
+  };
+}
+
+export function buildDeskSnapshot(records, balances, telemetry, checkpoint) {
+  const ordered = [...records].sort((a, b) => Number(b.block) - Number(a.block) || (b.transactionIndex ?? 0) - (a.transactionIndex ?? 0) || (b.logIndex ?? 0) - (a.logIndex ?? 0));
+  const captures = ordered.slice(0, recentLimit).map(captureView);
+  const poolCount = new Set(ordered.map((record) => record.pool).filter(Boolean)).size;
+  const identityByToken = new Map();
+  const earnings = new Map();
+  let gas = 0n;
+  let networkFee = 0n;
+  let missingNetworkFees = 0;
+  for (const record of ordered) {
+    const { loan, amounts, winner } = record;
+    identityByToken.set(loan.address, loan);
+    const totals = earnings.get(loan.address) ?? new Map();
+    for (const [role, amount] of [
+      ["lp", amounts.donation], ["treasury", amounts.treasuryPayout], [winner, amounts.eachAgent],
+      ["risk", amounts.eachAgent], ["executor", amounts.eachAgent],
+    ]) totals.set(role, (totals.get(role) ?? 0n) + BigInt(amount));
+    earnings.set(loan.address, totals);
+    gas += BigInt(record.executionGasWei);
+    if (record.networkFeeWei == null) missingNetworkFees++;
+    else networkFee += BigInt(record.networkFeeWei);
+  }
+  const tokens = Object.fromEntries(identityByToken.entries());
+  const counts = {};
+  for (const token of Object.values(tokens)) {
+    const name = displayToken(token);
+    counts[name] = (counts[name] ?? 0) + 1;
+  }
+  const tokenLabel = (token) => {
+    const name = displayToken(token);
+    return counts[name] > 1 ? `${name} · ${token.address.slice(0, 8)}…${token.address.slice(-4)}` : name;
+  };
+  const totalsFor = (role) => Object.fromEntries([...earnings]
+    .filter(([, totals]) => totals.has(role))
+    .map(([address, totals]) => [tokenLabel(tokens[address]), format(totals.get(role), tokens[address])]));
+  const walletBalances = (role) => Object.fromEntries(Object.entries(balances[role]?.balances ?? {})
+    .filter(([address]) => tokens[address])
+    .map(([address, value]) => [tokenLabel(tokens[address]), value.value]));
+  const idsByHash = new Map(captures.map((capture) => [capture.executor.tx_hash, capture.id]));
+  const workerActivity = telemetry.activity.map(({ transaction, ...item }) => ({
+    ...item, ...(idsByHash.has(transaction) && { capture_id: idsByHash.get(transaction) }),
+  }));
+  const activity = [...captures.flatMap((capture) => capture.timeline), ...workerActivity]
+    .sort((a, b) => b.ts.localeCompare(a.ts)).slice(0, 60);
+  const agents = agentList.map((agent) => ({ ...agent, address: balances[agent.id]?.address }));
+  return {
+    config: { chain, explorer: "https://sepolia.basescan.org", contract: { address: executor }, agents, protocol: "ParticleCS", rebate_pool_count: poolCount },
+    desk: { mode: "live", latest_capture: captures[0] ?? null, last_scan: telemetry.last_scan },
+    captures, activity,
+    ledger: {
+      lp: { label: "Active liquidity in the configured rebate pools", rebates: totalsFor("lp"), pool_count: poolCount },
+      agents: agents.map((agent) => ({ ...agent, earnings: totalsFor(agent.id),
+        gas_balance_eth: balances[agent.id]?.gas_balance_eth, balances: walletBalances(agent.id) })),
+      treasury: { label: "FlashSquad treasury", address: balances.treasury?.address,
+        receipts: totalsFor("treasury"), balances: walletBalances("treasury"), gas_balance_eth: balances.treasury?.gas_balance_eth },
+      captures_settled: ordered.length, execution_gas_spent_eth: formatUnits(gas, 18),
+      network_fee_eth: missingNetworkFees ? null : formatUnits(networkFee, 18),
+    },
+    sources: checkpoint,
+  };
+}
