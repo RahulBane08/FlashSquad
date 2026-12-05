@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
-import { getAddress, parseAbi, parseAbiItem, zeroAddress } from "viem";
+import { getAddress, parseAbi, zeroAddress } from "viem";
 
 // Official Aave V3 Base Sepolia address book.
 export const aaveBaseSepoliaPool = "0x8bAB6d1b75f19e9eD9fCe8b9BD338844fF79aE27";
-const borrowEvent = parseAbiItem(
+// Aave health is account-wide, so the state is the account's latest event on any reserve.
+const positionEvents = parseAbi([
   "event Borrow(address indexed reserve,address user,address indexed onBehalfOf,uint256 amount,uint8 interestRateMode,uint256 borrowRate,uint16 indexed referralCode)",
-);
+  "event Repay(address indexed reserve,address indexed user,address indexed repayer,uint256 amount,bool useATokens)",
+  "event Supply(address indexed reserve,address user,address indexed onBehalfOf,uint256 amount,uint16 indexed referralCode)",
+  "event Withdraw(address indexed reserve,address indexed user,address indexed to,uint256 amount)",
+  "event LiquidationCall(address indexed collateralAsset,address indexed debtAsset,address indexed user,uint256 debtToCover,uint256 liquidatedCollateralAmount,address liquidator,bool receiveAToken)",
+  "event ReserveUsedAsCollateralEnabled(address indexed reserve,address indexed user)",
+  "event ReserveUsedAsCollateralDisabled(address indexed reserve,address indexed user)",
+  "event UserEModeSet(address indexed user,uint8 categoryId)",
+]);
+const accountOf = ({ eventName, args }) => (eventName === "Borrow" || eventName === "Supply" ? args.onBehalfOf : args.user);
 const abi = parseAbi([
   "function getUserAccountData(address user) view returns (uint256 totalCollateralBase,uint256 totalDebtBase,uint256 availableBorrowsBase,uint256 currentLiquidationThreshold,uint256 ltv,uint256 healthFactor)",
   "function ADDRESSES_PROVIDER() view returns (address)",
@@ -21,11 +30,15 @@ export async function discoverAaveBorrowers({ client, pool, pair, fromBlock, blo
   for (let start = fromBlock; start <= block.number; start += 2_000n) {
     const end = start + 1_999n;
     const logs = await client.getLogs({
-      address: pool, event: borrowEvent, ...(pair && { args: { reserve: pair[0] } }), fromBlock: start,
+      address: pool, events: positionEvents, fromBlock: start,
       toBlock: end < block.number ? end : block.number, strict: true,
     });
-    for (const { args, transactionHash, logIndex } of logs) {
-      borrowers.set(getAddress(args.onBehalfOf), transactionHash ? `${transactionHash}:${logIndex}` : null);
+    for (const log of logs) {
+      const account = getAddress(accountOf(log));
+      // Borrows of the loan reserve discover positions; every other event only moves the state of a known one.
+      const discovers = log.eventName === "Borrow" && (!pair || getAddress(log.args.reserve) === getAddress(pair[0]));
+      if (!discovers && !borrowers.has(account)) continue;
+      borrowers.set(account, log.transactionHash ? `${log.transactionHash}:${log.logIndex}` : null);
     }
   }
   return borrowers;

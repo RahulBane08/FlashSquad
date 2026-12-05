@@ -194,35 +194,48 @@ async function tick() {
     report({ status: best ? "QUOTED" : "BELOW_FLOOR", blockNumber: block.number, discovery: search, quote: best });
     return;
   }
-  const { review, envelope } = await signReviewedModularPlan({ context, trade: best.trade, chain, riskWallet: signer.risk });
-  if (!envelope) {
+  // Claim the position before Risk signs, so two strategies or agents sharing this outbox never both sign it.
+  const claimId = opportunityId(best.trade.borrower);
+  const claimKey = positionKey(best.trade.borrower);
+  if (!signer.outbox.claim(claimKey, claimId)) {
     last = block.hash;
-    report({ status: "RISK_REJECTED", review });
+    report({ status: "POSITION_CLAIMED", borrower: best.trade.borrower });
     return;
   }
-  const fees = await client.estimateFeesPerGas();
-  if (fees.maxFeePerGas > signer.feeCap) {
-    last = block.hash;
-    report({ status: "FEE_CAP" });
-    return;
-  }
-  const nonce = await client.getTransactionCount({ address: signer.exec.account.address, blockTag: "pending" });
-  const data = encodeFunctionData({ abi: signer.abi, functionName: "requestAndApproveExecution", args: [envelope] });
-  const raw = await signer.exec.signTransaction({ to: context.account, data, nonce, gas,
-    maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas, type: "eip1559" });
-  const entry = signer.outbox.enqueue({
-    id: opportunityId(best.trade.borrower), opportunity: positionKey(best.trade.borrower), scope: signer.scope, raw,
-    deadline: best.trade.deadline,
-    day: new Date(Number(block.timestamp) * 1_000).toISOString().slice(0, 10),
-    gasCap: gas * fees.maxFeePerGas, dailyLimit: signer.dailyLimit,
-  });
-  if (entry) {
-    const outcome = await recover(entry, block);
-    report({ ...outcome, borrower: best.trade.borrower, strategyId: best.trade.strategyId,
-      route: best.mode, expectedNet: best.expectedNet, discovery: search, review });
-  } else {
-    last = block.hash;
-    report({ status: "OUTBOX_OR_BUDGET_LIMIT" });
+  let entry;
+  try {
+    const { review, envelope } = await signReviewedModularPlan({ context, trade: best.trade, chain, riskWallet: signer.risk });
+    if (!envelope) {
+      last = block.hash;
+      report({ status: "RISK_REJECTED", review });
+      return;
+    }
+    const fees = await client.estimateFeesPerGas();
+    if (fees.maxFeePerGas > signer.feeCap) {
+      last = block.hash;
+      report({ status: "FEE_CAP" });
+      return;
+    }
+    const nonce = await client.getTransactionCount({ address: signer.exec.account.address, blockTag: "pending" });
+    const data = encodeFunctionData({ abi: signer.abi, functionName: "requestAndApproveExecution", args: [envelope] });
+    const raw = await signer.exec.signTransaction({ to: context.account, data, nonce, gas,
+      maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas, type: "eip1559" });
+    entry = signer.outbox.enqueue({
+      id: opportunityId(best.trade.borrower), opportunity: positionKey(best.trade.borrower), scope: signer.scope, raw,
+      deadline: best.trade.deadline,
+      day: new Date(Number(block.timestamp) * 1_000).toISOString().slice(0, 10),
+      gasCap: gas * fees.maxFeePerGas, dailyLimit: signer.dailyLimit,
+    });
+    if (entry) {
+      const outcome = await recover(entry, block);
+      report({ ...outcome, borrower: best.trade.borrower, strategyId: best.trade.strategyId,
+        route: best.mode, expectedNet: best.expectedNet, discovery: search, review });
+    } else {
+      last = block.hash;
+      report({ status: "OUTBOX_OR_BUDGET_LIMIT" });
+    }
+  } finally {
+    if (!entry) signer.outbox.release(claimKey, claimId);
   }
 }
 

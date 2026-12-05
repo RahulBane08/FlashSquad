@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
-import { getAddress, parseAbi, parseAbiItem, zeroAddress } from "viem";
+import { getAddress, parseAbi, zeroAddress } from "viem";
 
 import { sizeMorphoLiquidation } from "./morpho-sizing.mjs";
 
-const borrowEvent = parseAbiItem(
+// A position's state is its latest event: any of these changes its debt or collateral.
+const positionEvents = parseAbi([
   "event Borrow(bytes32 indexed id,address caller,address indexed onBehalf,address indexed receiver,uint256 assets,uint256 shares)",
-);
+  "event Repay(bytes32 indexed id,address indexed caller,address indexed onBehalf,uint256 assets,uint256 shares)",
+  "event SupplyCollateral(bytes32 indexed id,address indexed caller,address indexed onBehalf,uint256 assets)",
+  "event WithdrawCollateral(bytes32 indexed id,address caller,address indexed onBehalf,address indexed receiver,uint256 assets)",
+  "event Liquidate(bytes32 indexed id,address indexed caller,address indexed borrower,uint256 repaidAssets,uint256 repaidShares,uint256 seizedAssets,uint256 badDebtAssets,uint256 badDebtShares)",
+]);
 const morphoAbi = parseAbi([
   "function idToMarketParams(bytes32) view returns (address loanToken,address collateralToken,address oracle,address irm,uint256 lltv)",
   "function accrueInterest((address loanToken,address collateralToken,address oracle,address irm,uint256 lltv) marketParams)",
@@ -19,11 +24,15 @@ export async function discoverMorphoBorrowers({ client, morpho, marketId, fromBl
   for (let start = fromBlock; start <= block.number; start += 2_000n) {
     const end = start + 1_999n;
     const logs = await client.getLogs({
-      address: morpho, event: borrowEvent, args: { id: marketId }, fromBlock: start,
+      address: morpho, events: positionEvents, fromBlock: start,
       toBlock: end < block.number ? end : block.number, strict: true,
     });
     for (const log of logs) {
-      borrowers.set(getAddress(log.args.onBehalf), log.transactionHash ? `${log.transactionHash}:${log.logIndex}` : null);
+      if (log.args.id?.toLowerCase() !== marketId.toLowerCase()) continue;
+      const account = getAddress(log.eventName === "Liquidate" ? log.args.borrower : log.args.onBehalf);
+      // Borrows discover positions; the other events only move the state of a known one.
+      if (log.eventName !== "Borrow" && !borrowers.has(account)) continue;
+      borrowers.set(account, log.transactionHash ? `${log.transactionHash}:${log.logIndex}` : null);
     }
   }
   return borrowers;

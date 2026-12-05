@@ -6,7 +6,7 @@ import { scanMorphoMarket } from "../script/morpho-scout.mjs";
 const address = (digit) => `0x${digit.repeat(40)}`;
 const marketId = `0x${"0".repeat(64)}`;
 const block = { number: 2_003n, hash: "snapshot" };
-const log = (onBehalf) => ({ args: { onBehalf, receiver: address("9") } });
+const log = (onBehalf) => ({ eventName: "Borrow", args: { id: marketId, onBehalf, receiver: address("9") } });
 
 test("Morpho Scout discovers owners, accrues in simulation, and respects one-unit health boundaries", async () => {
   const windows = [];
@@ -15,8 +15,8 @@ test("Morpho Scout discovers owners, accrues in simulation, and respects one-uni
       assert.equal(call.blockNumber, block.number);
       return [address("1"), address("2"), address("3"), zeroAddress, 800_000_000_000_000_000n];
     },
-    getLogs: async ({ fromBlock, toBlock, args }) => {
-      assert.equal(args.id, marketId);
+    getLogs: async ({ fromBlock, toBlock, events }) => {
+      assert.ok(events.some(({ name }) => name === "Liquidate"));
       windows.push([fromBlock, toBlock]);
       return toBlock === block.number ? [log(address("4")), log(address("5")), log(address("6"))] : [log(address("4"))];
     },

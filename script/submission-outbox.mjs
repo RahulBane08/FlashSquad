@@ -3,6 +3,9 @@ import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { keccak256, TransactionNotFoundError, TransactionReceiptNotFoundError } from "viem";
 
+// A claim taken before Risk signs lapses after this long, so a worker that crashed mid-claim does not block a position.
+export const claimTtlMs = 10 * 60_000;
+
 export function openSubmissionOutbox(filename) {
   // The file contains signed testnet transactions. Reject symlinks and shared permissions before opening it.
   const fd = openSync(filename, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
@@ -28,24 +31,55 @@ export function openSubmissionOutbox(filename) {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_signer ON settlements(scope) WHERE status = 'PENDING';
   `);
-  // One submission per position (lender + market + borrower + state), across strategies and agents.
-  if (!db.prepare("PRAGMA table_info(settlements)").all().some(({ name }) => name === "opportunity")) {
-    db.exec("ALTER TABLE settlements ADD COLUMN opportunity TEXT");
+  // One submission per position (lender + market + borrower + state), across strategies and agents that share
+  // this file. The migration runs in a write transaction so two workers opening an old file cannot both add the column.
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!db.prepare("PRAGMA table_info(settlements)").all().some(({ name }) => name === "opportunity")) {
+      db.exec("ALTER TABLE settlements ADD COLUMN opportunity TEXT");
+    }
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS one_submission_per_opportunity ON settlements(opportunity) WHERE opportunity IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS claims (opportunity TEXT PRIMARY KEY, id TEXT NOT NULL, at INTEGER NOT NULL);
+    `);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
   }
-  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS one_submission_per_opportunity ON settlements(opportunity) WHERE opportunity IS NOT NULL");
   const get = db.prepare("SELECT id, scope, hash, raw, deadline, status FROM settlements WHERE id = ?");
   const pending = db.prepare("SELECT id, scope, hash, raw, deadline, status FROM settlements WHERE scope = ? AND status = 'PENDING'");
   const insert = db.prepare(
     "INSERT OR IGNORE INTO settlements(id, scope, hash, raw, deadline, day, gasCap, opportunity) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   );
-  const claimed = db.prepare("SELECT 1 FROM settlements WHERE opportunity = ?");
+  const submitted = db.prepare("SELECT 1 FROM settlements WHERE opportunity = ?");
+  const claimOf = db.prepare("SELECT id, at FROM claims WHERE opportunity = ?");
+  const takeClaim = db.prepare("INSERT INTO claims(opportunity, id, at) VALUES (?, ?, ?) ON CONFLICT(opportunity) DO UPDATE SET id = excluded.id, at = excluded.at");
+  const dropClaim = db.prepare("DELETE FROM claims WHERE opportunity = ? AND id = ?");
+  const live = (claim, now) => claim && now - claim.at < claimTtlMs;
   const reserved = db.prepare("SELECT COALESCE(SUM(gasCap), 0) AS total FROM settlements WHERE scope = ? AND day = ?");
   reserved.setReadBigInts(true);
   const finish = db.prepare("UPDATE settlements SET status = ?, raw = NULL WHERE hash = ? AND status = 'PENDING'");
   return {
     get: (id) => get.get(id),
     pending: (scope) => pending.get(scope),
-    claimed: (opportunity) => Boolean(claimed.get(opportunity)),
+    // True when the position was journaled, or another worker holds a live claim on it.
+    claimed: (opportunity, now = Date.now()) => Boolean(submitted.get(opportunity)) || Boolean(live(claimOf.get(opportunity), now)),
+    // Taken before Risk signs. Returns false if the position was journaled or another id holds a live claim.
+    claim: (opportunity, id, now = Date.now()) => {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const held = claimOf.get(opportunity);
+        const free = !submitted.get(opportunity) && (!live(held, now) || held.id === id);
+        if (free) takeClaim.run(opportunity, id, now);
+        db.exec("COMMIT");
+        return free;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    release: (opportunity, id) => { dropClaim.run(opportunity, id); },
     enqueue: ({ id, scope, raw, deadline, day, gasCap, dailyLimit, opportunity = null }) => {
       const hash = keccak256(raw);
       db.exec("BEGIN IMMEDIATE");
@@ -53,6 +87,7 @@ export function openSubmissionOutbox(filename) {
         const available = dailyLimit - reserved.get(scope, day).total;
         const accepted = gasCap > 0n && gasCap <= available
           && insert.run(id, scope, hash, raw, String(deadline), day, gasCap, opportunity).changes === 1;
+        if (accepted && opportunity) dropClaim.run(opportunity, id);
         db.exec("COMMIT");
         return accepted ? { id, scope, raw, hash, deadline: String(deadline), status: "PENDING" } : null;
       } catch (error) {
