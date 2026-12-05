@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+import { readFile, stat } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
+import { createPublicClient, createWalletClient, erc20Abi, getAddress, http, parseAbi, parseEventLogs, zeroAddress } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { baseSepolia, foundry } from "viem/chains";
+import { modularAbi } from "./modular-scout.mjs";
+
+const roles = ["scout", "risk", "executor"];
+const executorAbi = parseAbi(["function recipients() view returns (address scout,address risk,address executor,address treasury)"]);
+const min = (a, b) => a < b ? a : b;
+
+export function planAgentTopup({ recipientBalance, donorBalance, lowBalance, targetBalance, donorFloor, maxTransfer }) {
+  assert.ok([recipientBalance, donorBalance, lowBalance, targetBalance, donorFloor, maxTransfer]
+    .every((value) => typeof value === "bigint" && value >= 0n), "Use nonnegative atomic balances");
+  assert.ok(lowBalance > 0n && targetBalance >= lowBalance && maxTransfer > 0n, "Invalid top-up limits");
+  if (recipientBalance >= lowBalance) return { status: "FUNDED", amount: 0n };
+  if (donorBalance <= donorFloor) return { status: "DONOR_RESERVE", amount: 0n };
+  const amount = min(min(targetBalance - recipientBalance, donorBalance - donorFloor), maxTransfer);
+  return { status: "TOPUP", amount };
+}
+
+async function main() {
+  const [filename, mode] = process.argv.slice(2);
+  assert.ok(filename && (process.argv.length === 3 || (process.argv.length === 4 && mode === "--apply-local")),
+    "Pass a top-up JSON file with optional --apply-local");
+  const config = JSON.parse(await readFile(filename, "utf8"));
+  const { executor, strategyId, donorRole, recipientRole, asset } = config;
+  assert.ok(roles.includes(donorRole) && roles.includes(recipientRole) && donorRole !== recipientRole, "Choose distinct agent roles");
+  assert.ok(asset === "payout" || asset === "native", "Choose the strategy payout token or native gas");
+  assert.match(strategyId, /^0x[0-9a-f]{64}$/i, "Invalid strategy ID");
+  const limits = Object.fromEntries(["lowBalance", "targetBalance", "donorFloor", "maxTransfer"].map((field) => {
+    assert.ok(typeof config[field] === "string" && /^\d{1,36}$/.test(config[field]), `Invalid ${field}`);
+    return [field, BigInt(config[field])];
+  }));
+  const url = new URL(process.env.FLASHSQUAD_AGENT_RPC_URL ?? "http://127.0.0.1:8545");
+  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  assert.ok(loopback || url.protocol === "https:", "Remote RPC must use HTTPS");
+  const transport = http(url.toString());
+  const client = createPublicClient({ transport });
+  const chainId = await client.getChainId();
+  assert.ok(chainId === baseSepolia.id || (chainId === foundry.id && loopback), "Use Base Sepolia or loopback Anvil");
+  assert.ok(mode !== "--apply-local" || (chainId === foundry.id && loopback), "Sending a top-up requires loopback Anvil");
+  const blockNumber = (await client.getBlock({ blockTag: "latest" })).number;
+  const [policy, recipients] = await Promise.all([
+    client.readContract({ address: executor, abi: modularAbi, functionName: "strategy", args: [strategyId], blockNumber }),
+    client.readContract({ address: executor, abi: executorAbi, functionName: "recipients", blockNumber }),
+  ]);
+  assert.ok(policy.version > 0n && policy.loan !== zeroAddress, "Unknown strategy");
+  const donor = getAddress(recipients[roles.indexOf(donorRole)]);
+  const recipient = getAddress(recipients[roles.indexOf(recipientRole)]);
+  assert.ok(donor !== recipient && donor !== zeroAddress && recipient !== zeroAddress, "Invalid on-chain agent addresses");
+  const token = asset === "payout" ? policy.loan : null;
+  const balance = (address, blockNumber) => token
+    ? client.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [address], blockNumber })
+    : client.getBalance({ address, blockNumber });
+  const [donorBalance, recipientBalance] = await Promise.all([balance(donor, blockNumber), balance(recipient, blockNumber)]);
+  const proposal = planAgentTopup({ ...limits, donorBalance, recipientBalance });
+  const report = { chainId, blockNumber, donor, recipient, token, donorBalance, recipientBalance, ...proposal };
+  if (mode === "--apply-local" && proposal.amount > 0n) {
+    const path = process.env.FLASHSQUAD_AGENT_KEYS;
+    assert.ok(path, "Set FLASHSQUAD_AGENT_KEYS to an owner-only file with the donor key");
+    const info = await stat(path);
+    assert.ok(info.isFile() && info.uid === process.getuid() && (info.mode & 0o077) === 0, "Agent keys must be owner-only");
+    const keys = JSON.parse(await readFile(path, "utf8"));
+    const account = privateKeyToAccount(keys[donorRole]);
+    assert.equal(account.address, donor, "Donor key does not match the on-chain payout role");
+    const wallet = createWalletClient({ account, chain: foundry, transport });
+    const request = token ? { address: token, abi: erc20Abi, functionName: "transfer", args: [recipient, proposal.amount] }
+      : { to: recipient, value: proposal.amount };
+    const fees = await client.estimateFeesPerGas();
+    const gas = token ? await client.estimateContractGas({ ...request, account }) : await client.estimateGas({ ...request, account });
+    const required = gas * fees.maxFeePerGas;
+    const nativeBalance = await client.getBalance({ address: donor });
+    assert.ok(nativeBalance >= required + (token ? 0n : limits.donorFloor + proposal.amount), "Donor would breach its gas reserve");
+    assert.equal(await balance(donor), donorBalance, "Donor balance changed before transfer");
+    assert.equal(await balance(recipient), recipientBalance, "Recipient balance changed before transfer");
+    const hash = token ? await wallet.writeContract({ ...request, ...fees, gas })
+      : await wallet.sendTransaction({ ...request, ...fees, gas });
+    const receipt = await client.waitForTransactionReceipt({ hash });
+    assert.equal(receipt.status, "success", hash);
+    if (token) {
+      const events = parseEventLogs({ abi: erc20Abi, eventName: "Transfer",
+        logs: receipt.logs.filter((log) => getAddress(log.address) === getAddress(token)) });
+      assert.ok(events.some(({ args }) => args.from === donor && args.to === recipient && args.value === proposal.amount), hash);
+    }
+    const after = await balance(recipient, receipt.blockNumber);
+    assert.equal(after - recipientBalance, proposal.amount, hash);
+    Object.assign(report, { status: "TOPUP_SENT", hash, recipientBalanceAfter: after });
+  }
+  console.log(JSON.stringify(report, (_, value) => typeof value === "bigint" ? value.toString() : value));
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) await main();

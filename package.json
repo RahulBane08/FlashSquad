@@ -13,7 +13,9 @@
     "scout:aave": "node script/scout-aave.mjs",
     "worker:morpho": "node script/morpho-worker.mjs",
     "worker:aave": "node script/lending-worker.mjs",
-    "strategy:split": "node script/strategy-split.mjs"
+    "strategy:split": "node script/strategy-split.mjs",
+    "economics:window": "node script/operating-economics.mjs",
+    "agents:topup": "node script/agent-topup.mjs"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",

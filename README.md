@@ -192,6 +192,10 @@ The replay passes one liquidation-only result and 28 liquidation-plus-arbitrage 
 
 ## Read-only profitability replay
 
+`npm run economics:window -- /path/to/window.json` reconciles a complete evaluation window in USDC micros. The input names an `observed` or `replay` evidence source, a window label, `unit: "USDC micros"`, window-level `inference` and `rpc` costs, and included `attempts`. Each attempt has a unique `hash`, `status` (`SETTLED` or `REVERTED`), `network` expense and `capture` expense, such as an auction payment. A settled attempt also has `settlement` amounts for `gross`, `lp`, `agents`, `treasury` and `reserve`. Amounts are decimal strings. Include failed attempts and quote-only inference or RPC costs in the same window. The funding balance tests whether agent payouts plus the cost reserve cover the window's expenses. Use verified exchange rates for non-USDC expenses. Test-token amounts remain in the demo receipts.
+
+`npm run agents:topup -- /path/to/topup.json` previews a top-up between two of the executor's on-chain payout addresses. Input fields are `executor`, `strategyId`, `donorRole`, `recipientRole`, `asset` (`payout` or `native`), and decimal strings `lowBalance`, `targetBalance`, `donorFloor`, and `maxTransfer`. All limits are atomic units of the selected asset. The recipient must fall below the low balance and the donor keeps its configured reserve. Use `FLASHSQUAD_AGENT_RPC_URL` for the RPC. `--apply-local` requires loopback Anvil and the donor's key in an owner-only `FLASHSQUAD_AGENT_KEYS` file. The command verifies the recipient's received balance after the transfer.
+
 ```bash
 node script/replay.mjs
 ```
