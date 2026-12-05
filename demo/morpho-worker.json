@@ -1,0 +1,35 @@
+{
+  "morpho": "0xb62274d44e52dd8ad576319cf070b2397e78bc8d",
+  "marketId": "0xd486dabb11622b5534418c028f7a88fcec428f409ced00a8d59ccf53db0f6cfe",
+  "fromBlock": "67912553",
+  "quotePolicy": {
+    "executor": "0x53cd1e3cf7c3bb613a7a31eba84f602de596c2d2",
+    "strategyId": "0x8521e6f46ff54c271b07914de5a0f0dfac4002564e9813c84dda0ad0571561e5",
+    "salePool": {
+      "currency0": "0x3903f9044376358fb5a7f67681a21e95ba894032",
+      "currency1": "0x4ad57a5253b95c38a3f1f37d1224f6faa3bfc58f",
+      "fee": 500,
+      "tickSpacing": 10,
+      "hooks": "0x0000000000000000000000000000000000000000"
+    },
+    "alternativePool": {
+      "currency0": "0x3903f9044376358fb5a7f67681a21e95ba894032",
+      "currency1": "0x4ad57a5253b95c38a3f1f37d1224f6faa3bfc58f",
+      "fee": 3000,
+      "tickSpacing": 60,
+      "hooks": "0x0000000000000000000000000000000000000000"
+    },
+    "minimumNet": "10000000000000000000",
+    "baseCost": "10000000000000000000",
+    "combinedCost": "12000000000000000000",
+    "arbInput": "100000000000000000000"
+  },
+  "submission": {
+    "maxFeePerGasWei": "50000000",
+    "dailyGasBudgetWei": "1000000000000000"
+  },
+  "ens": {
+    "namespace": "flashsquad.eth",
+    "trackRecord": true
+  }
+}
