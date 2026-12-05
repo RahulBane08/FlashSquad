@@ -170,7 +170,7 @@ The worker saves the signed transaction before submission. A restart checks its 
 
 ### Aave Base Sepolia discovery
 
-`npm run scout:aave -- 50000` scans the official Base Sepolia Aave V3 pool over the requested finalized block window. It discovers borrowers from protocol events and reads their current debt and health factors at the same block. It reports eligibility for monitoring. Aave sizing and execution against a real Aave market require an approved collateral and debt pair and are separate from this reader. [Aave address book](https://github.com/aave-dao/aave-address-book/blob/main/src/AaveV3BaseSepolia.sol)
+`npm run scout:aave -- 50000` scans the official Base Sepolia Aave V3 pool over the requested finalized block window. Add `--pair=<loan>,<collateral>` to filter by loan reserve and read the enabled collateral and live reserve debt at the same block. With `--strategy=<config.json>`, Scout pins the latest block, verifies that the modular strategy matches the Aave pool and pair, and simulates the direct sale and approved arbitrage routes. The config uses the same quote-policy fields as the modular Morpho scanner. Risk rechecks the chosen trade at the latest block. The command performs read-only calls. `--at-block=<number>` replays the quote at one historical block. [Aave address book](https://github.com/aave-dao/aave-address-book/blob/main/src/AaveV3BaseSepolia.sol)
 
 ## Liquidation route decision
 

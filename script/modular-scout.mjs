@@ -5,6 +5,8 @@ import { routeIds } from "./scout-route-policy.mjs";
 
 const pool = "(address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks)";
 const policyTuple = `(address adapter,address loan,address collateral,${pool} rebatePool,(uint16 lpBps,uint16 agentsBps,uint16 treasuryBps) split,uint64 version,bool enabled)`;
+const aaveUnavailable = ["HealthFactorNotBelowThreshold", "CollateralCannotBeLiquidated",
+  "SpecifiedCurrencyNotBorrowedByUser", "MustNotLeaveDust"];
 export const modularAbi = parseAbi([
   `function strategy(bytes32 id) view returns (${policyTuple})`,
   "function governedAccount() view returns (address)",
@@ -16,8 +18,10 @@ export const modularAbi = parseAbi([
   "error InvalidFill()",
   "error BelowMinimumSurplus()",
   "error ResidualBalance(address token)",
+  ...aaveUnavailable.map((name) => `error ${name}()`),
 ]);
-const adapterAbi = parseAbi(["function lender() view returns (address)", "function marketId() view returns (bytes32)"]);
+const adapterAbi = parseAbi(["function lender() view returns (address)", "function marketId() view returns (bytes32)",
+  "function pool() view returns (address)"]);
 const vaultAbi = parseAbi([
   "function asset() view returns (address)",
   "function previewRedeem(uint256 shares) view returns (uint256)",
@@ -29,7 +33,7 @@ const poolSlot = parseAbiParameters("bytes32,uint256");
 const idOf = (key) => keccak256(encodeAbiParameters(keyTypes, [key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks]));
 const revertName = (error) => error.walk?.((cause) => cause instanceof ContractFunctionRevertedError)?.data?.errorName;
 
-export async function loadModularMarket({ client, executor, strategyId, morpho, marketId, salePool, alternativePool, block, marketCollateral }) {
+export async function loadModularMarket({ client, executor, strategyId, morpho, marketId, aave, salePool, alternativePool, block, marketCollateral }) {
   const read = (functionName, args) => client.readContract({
     address: executor, abi: modularAbi, functionName, args, blockNumber: block.number,
   });
@@ -47,18 +51,26 @@ export async function loadModularMarket({ client, executor, strategyId, morpho, 
   }
   const ids = keys.map(idOf);
   assert.notEqual(ids[0], ids[1], "Scout requires distinct pools");
-  const [lender, market, ...approved] = await Promise.all([
-    adapter("lender"), adapter("marketId"), ...ids.map((id) => read("approvedPools", [strategyId, id])),
+  const [approved, bindings] = await Promise.all([
+    Promise.all(ids.map((id) => read("approvedPools", [strategyId, id]))),
+    Promise.all((aave ? ["pool"] : ["lender", "marketId"]).map(adapter)),
   ]);
-  assert.ok(isAddressEqual(lender, morpho) && market.toLowerCase() === marketId.toLowerCase(), "Strategy targets another Morpho market");
   assert.ok(approved.every(Boolean), "Scout pool is outside the strategy");
+  const context = { client, executor, account, manager, strategyId, version: strategy.version, keys, ids, block,
+    loanFirst: isAddressEqual(salePool.currency0, strategy.loan) };
+  if (aave) {
+    assert.ok(isAddressEqual(strategy.loan, aave.loan) && isAddressEqual(strategy.collateral, aave.collateral)
+      && isAddressEqual(bindings[0], aave.pool), "Strategy targets another Aave reserve pair or pool");
+    return { ...context, aave: true };
+  }
+  const [lender, market] = bindings;
+  assert.ok(isAddressEqual(lender, morpho) && market.toLowerCase() === marketId.toLowerCase(), "Strategy targets another Morpho market");
   const vault = marketCollateral && !isAddressEqual(marketCollateral, strategy.collateral) ? marketCollateral : null;
   if (vault) {
     const asset = await client.readContract({ address: vault, abi: vaultAbi, functionName: "asset", blockNumber: block.number });
     assert.ok(isAddressEqual(asset, strategy.collateral), "Vault underlying differs from the strategy collateral");
   }
-  return { client, executor, account, manager, strategyId, version: strategy.version, keys, ids, block, vault,
-    loanFirst: isAddressEqual(salePool.currency0, strategy.loan) };
+  return { ...context, vault };
 }
 
 export function simulateModularPlan({ client, executor, account }, plan, blockNumber) {
@@ -92,16 +104,17 @@ export async function quoteModularSize(context, { borrower, seizedAssets, princi
   const { keys: [sale, alternative], loanFirst, strategyId, version, block } = context;
   const minCollateral = context.vault ? await context.client.readContract({
     address: context.vault, abi: vaultAbi, functionName: "previewRedeem", args: [seizedAssets], blockNumber: block.number,
-  }) : seizedAssets;
+  }) : context.aave ? 1n : seizedAssets;
   if (minCollateral === 0n) return { mode: "SKIP", reason: "NO_REDEEMABLE_COLLATERAL" };
+  const flashAmount = principal + (principal * (costs.loanBufferBps ?? 0n) + 9_999n) / 10_000n;
   const step = (pool, zeroForOne, amountIn) => ({ pool, zeroForOne, amountIn, minOut: 1n, priceLimit: 0n });
   const routes = search.routes.map((id) => {
     const direct = id === "direct";
     const buy = id === "sale-first" ? sale : alternative;
     const sell = id === "sale-first" ? alternative : sale;
     return {
-      strategyId, version, borrower, liquidationAmount: seizedAssets, minCollateral,
-      principal: principal + (principal * (costs.loanBufferBps ?? 0n) + 9_999n) / 10_000n,
+      strategyId, version, borrower, liquidationAmount: context.aave ? flashAmount : seizedAssets, minCollateral,
+      principal: flashAmount,
       costReserve: direct ? costs.baseCost : costs.combinedCost, minNetSurplus: 1n,
       deadline: block.timestamp + costs.deadlineSeconds,
       steps: [step(sale, !loanFirst, 0n), ...(!direct ? [step(buy, loanFirst, costs.arbInput), step(sell, !loanFirst, 0n)] : [])],
@@ -110,17 +123,26 @@ export async function quoteModularSize(context, { borrower, seizedAssets, princi
   const quotes = await Promise.all(routes.map(async (route) => {
     try {
       const { result } = await simulateModularPlan(context, route, block.number);
-      assert.equal(result.debt, principal, "Modular repayment differs from the same-block Morpho estimate");
-      return { route, debt: result.debt, cost: route.costReserve, state: block.hash,
+      if (context.aave) {
+        assert.ok(result.debt > 0n && result.debt <= flashAmount && result.collateral > 0n && result.collateral <= seizedAssets,
+          "Aave settlement is outside the discovered reserve balances");
+      } else {
+        assert.equal(result.debt, principal, "Modular repayment differs from the same-block Morpho estimate");
+      }
+      return { route: { ...route, minCollateral: context.aave ? result.collateral : route.minCollateral },
+        debt: result.debt, cost: route.costReserve, state: block.hash,
         proceeds: result.netSurplus + result.debt + route.costReserve };
     } catch (error) {
-      if (["BelowMinimumSurplus", "InvalidFill"].includes(revertName(error))) return null;
+      const name = revertName(error);
+      if (["BelowMinimumSurplus", "InvalidFill"].includes(name) || (context.aave && aaveUnavailable.includes(name))) return null;
       throw error;
     }
   }));
   const { route, ...decision } = selectLiquidationRoute(quotes[0], quotes.slice(1), costs.minimumNet);
   if (!route) return decision;
-  return { ...decision, trade: { ...route, minNetSurplus: decision.minimumProceeds - principal - route.costReserve } };
+  const selected = quotes.find((quote) => quote?.route === route);
+  return { ...decision, expectedDebt: selected.debt,
+    trade: { ...route, minNetSurplus: decision.minimumProceeds - selected.debt - route.costReserve } };
 }
 
 export async function reviewModularPlan(context, trade) {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { quoteModularSize, reviewModularPlan, selectModularSearch } from "../script/modular-scout.mjs";
+import { zeroAddress } from "viem";
+import { loadModularMarket, quoteModularSize, reviewModularPlan, selectModularSearch } from "../script/modular-scout.mjs";
 import { createScoutRoutePolicy } from "../script/scout-route-policy.mjs";
 
 const block = { number: 42n, timestamp: 1000n, hash: "pinned" };
@@ -79,4 +80,42 @@ test("Scout signs vault shares as the liquidation amount and underlying as the c
   const result = await quoteModularSize(context, { borrower: "fixture", principal: 100n, seizedAssets: 60n },
     { minimumNet: 5n, baseCost: 0n, deadlineSeconds: 120n }, { routes: ["direct"] });
   assert.equal(result.mode, "LIQUIDATION_ALONE");
+});
+
+test("Aave uses the debt cap as the liquidation input and ranks with actual protocol fills", async () => {
+  const context = { aave: true, keys: [{}, {}], block, client: {
+    simulateContract: async ({ args: [trade], blockNumber }) => {
+      assert.equal(blockNumber, block.number);
+      assert.equal(trade.liquidationAmount, 101n);
+      assert.equal(trade.principal, 101n);
+      assert.equal(trade.minCollateral, 1n);
+      if (trade.steps.length === 1) return { result: { debt: 50n, collateral: 64n, netSurplus: 10n } };
+      return { result: { debt: 50n, collateral: 64n, netSurplus: 14n } };
+    },
+  } };
+  const result = await quoteModularSize(context, { borrower: "fixture", principal: 100n, seizedAssets: 120n },
+    { minimumNet: 5n, baseCost: 1n, combinedCost: 2n, arbInput: 10n, deadlineSeconds: 120n, loanBufferBps: 10n },
+    { routes: ["direct", "sale-first"] });
+  assert.equal(result.mode, "LIQUIDATION_PLUS_ARB");
+  assert.equal(result.expectedDebt, 50n);
+  assert.equal(result.trade.minNetSurplus, 11n);
+  assert.equal(result.trade.minCollateral, 64n);
+});
+
+test("Aave Scout checks the configured pool and token pair at one block", async () => {
+  const address = (byte) => `0x${byte.repeat(40)}`;
+  const loan = address("1");
+  const collateral = address("2");
+  const pool = address("3");
+  const key = { currency0: loan, currency1: collateral, fee: 500, tickSpacing: 10, hooks: zeroAddress };
+  const args = { executor: address("4"), strategyId: `0x${"1".repeat(64)}`, salePool: key,
+    alternativePool: { ...key, fee: 3000, tickSpacing: 60 }, block,
+    client: { readContract: async ({ functionName, blockNumber }) => {
+      assert.equal(blockNumber, block.number);
+      return { strategy: { loan, collateral, adapter: address("5"), enabled: true }, pool, approvedPools: true }[functionName];
+    } },
+  };
+  assert.equal((await loadModularMarket({ ...args, aave: { pool, loan, collateral } })).aave, true);
+  await assert.rejects(loadModularMarket({ ...args, aave: { pool: address("9"), loan, collateral } }), /another Aave/);
+  await assert.rejects(loadModularMarket({ ...args, aave: { pool, loan: collateral, collateral: loan } }), /another Aave/);
 });
