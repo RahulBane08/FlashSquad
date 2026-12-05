@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { zeroAddress } from "viem";
 import { loadModularMarket, quoteModularSize, reviewModularPlan, selectModularSearch } from "../script/modular-scout.mjs";
-import { createScoutRoutePolicy } from "../script/scout-route-policy.mjs";
+import { createScoutRoutePolicy, routeIds } from "../script/scout-route-policy.mjs";
 
 const block = { number: 42n, timestamp: 1000n, hash: "pinned" };
 
@@ -25,7 +25,8 @@ test("enabled inference changes the simulation shortlist and keeps the direct co
   } };
   const context = { client, ids: ["0x" + "a".repeat(64), "0x" + "b".repeat(64)], loanFirst: true, block };
   const result = await selectModularSearch(context, choose);
-  assert.deepEqual(result.routes, ["direct", "sale-first"]);
+  assert.deepEqual(result.routes, routeIds);
+  assert.deepEqual(result.hints, [{ routeId: "sale-first" }]);
   assert.equal(result.source, "workers-ai");
   assert.equal(result.outputTokens, 8);
   assert.equal(requested, 1);
@@ -100,7 +101,7 @@ test("Scout signs vault shares as the liquidation amount and underlying as the c
     },
   } };
   const result = await quoteModularSize(context, { borrower: "fixture", principal: 100n, seizedAssets: 60n },
-    { minimumNet: 5n, baseCost: 0n, deadlineSeconds: 120n }, { routes: ["direct"] });
+    { minimumNet: 5n, baseCost: 0n, combinedCost: 1n, arbInput: 10n, deadlineSeconds: 120n }, { routes: ["direct"] });
   assert.equal(result.mode, "LIQUIDATION_ALONE");
 });
 
@@ -140,4 +141,56 @@ test("Aave Scout checks the configured pool and token pair at one block", async 
   assert.equal((await loadModularMarket({ ...args, aave: { pool, loan, collateral } })).aave, true);
   await assert.rejects(loadModularMarket({ ...args, aave: { pool: address("9"), loan, collateral } }), /another Aave/);
   await assert.rejects(loadModularMarket({ ...args, aave: { pool, loan: collateral, collateral: loan } }), /another Aave/);
+});
+
+const hintCosts = { minimumNet: 5n, baseCost: 0n, combinedCost: 0n, arbInput: 10n, deadlineSeconds: 120n, loanBufferBps: 0n };
+const hintMarket = (netOf, simulated) => ({ ids: ["0x" + "a".repeat(64), "0x" + "b".repeat(64)], loanFirst: true, block,
+  keys: [{ id: "sale" }, { id: "alternative" }], client: {
+    readContract: async () => "0x64",
+    simulateContract: async ({ args: [route] }) => {
+      simulated.push(route);
+      return { result: { debt: 100n, netSurplus: netOf(route) } };
+    },
+  } });
+
+test("a direct hint cannot remove a profitable combined route from the simulations", async () => {
+  const choose = createScoutRoutePolicy({
+    FLASHSQUAD_SCOUT_AI: "1", CLOUDFLARE_ACCOUNT_ID: "a".repeat(32), CLOUDFLARE_API_TOKEN: "dummy",
+  }, async () => Response.json({ success: true, result: { response: { routeId: "direct" } } }));
+  const simulated = [];
+  // Only alternative-first (buy in the alternative pool) beats the direct sale.
+  const context = hintMarket((route) => route.steps.length === 3 && route.steps[1].pool.id === "alternative" ? 30n : 10n, simulated);
+  const search = await selectModularSearch(context, choose);
+  assert.equal(search.source, "workers-ai");
+  const result = await quoteModularSize(context, { borrower: "fixture", principal: 100n, seizedAssets: 120n }, hintCosts, search);
+  assert.equal(simulated.length, routeIds.length);
+  assert.equal(result.mode, "LIQUIDATION_PLUS_ARB");
+  assert.equal(result.expectedNet, 30n);
+  assert.equal(result.trade.steps[1].pool.id, "alternative");
+});
+
+test("hints add sized candidates within their own budget and never replace the baseline", async () => {
+  const simulated = [];
+  const context = hintMarket((route) => route.steps[1]?.amountIn === 25n ? 40n : route.steps.length === 3 ? 20n : 10n, simulated);
+  const position = { borrower: "fixture", principal: 100n, seizedAssets: 120n };
+  const hints = [
+    { routeId: "sale-first", arbInput: 25n },  // added
+    { routeId: "sale-first", arbInput: 10n },  // duplicates the baseline candidate
+    { routeId: "direct", arbInput: 99n },      // direct has no arb leg: same as the baseline direct sale
+    { routeId: "arbitrary-call", arbInput: 5n },
+    { routeId: "alternative-first", arbInput: 0n },
+    { routeId: "alternative-first", arbInput: 7 },
+    { routeId: "alternative-first", arbInput: 30n }, // added: second and last hint simulation
+    { routeId: "alternative-first", arbInput: 31n }, // over budget
+  ];
+  const result = await quoteModularSize(context, position, hintCosts, { routes: ["direct"], hints });
+  const inputs = simulated.map((route) => route.steps[1]?.amountIn ?? 0n);
+  assert.deepEqual(inputs, [0n, 10n, 10n, 25n, 30n]);
+  assert.equal(result.expectedNet, 40n);
+  assert.equal(result.trade.steps[1].amountIn, 25n);
+
+  simulated.length = 0;
+  const baseline = await quoteModularSize(context, position, hintCosts, { routes: [] });
+  assert.equal(simulated.length, routeIds.length);
+  assert.equal(baseline.expectedNet, 20n);
 });

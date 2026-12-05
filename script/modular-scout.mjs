@@ -79,8 +79,11 @@ export function simulateModularPlan({ client, executor, account }, plan, blockNu
   });
 }
 
+// Every approved route is always simulated. Agent hints are extra candidates, never a filter.
+export const hintSimulationBudget = 2;
+
 export async function selectModularSearch(context, chooseRoute) {
-  const defaults = { source: "rules", routes: routeIds };
+  const defaults = { source: "rules", routes: routeIds, hints: [] };
   if (!chooseRoute) return defaults;
   const { client, manager, ids, block, loanFirst } = context;
   // v4-core StateLibrary maps the pool state at keccak256(abi.encode(poolId, uint256(6))).
@@ -97,7 +100,7 @@ export async function selectModularSearch(context, chooseRoute) {
   const premiumBps = (alternative - sale) * 10_000n / sale;
   const choice = await chooseRoute({ alternativeCollateralPremiumBps: premiumBps.toString() });
   if (!routeIds.includes(choice?.routeId)) return defaults;
-  return { source: "workers-ai", ...choice, premiumBps, routes: choice.routeId === "direct" ? ["direct"] : ["direct", choice.routeId] };
+  return { source: "workers-ai", ...choice, premiumBps, routes: routeIds, hints: [{ routeId: choice.routeId }] };
 }
 
 export async function quoteModularSize(context, { borrower, seizedAssets, principal }, costs, search) {
@@ -108,7 +111,19 @@ export async function quoteModularSize(context, { borrower, seizedAssets, princi
   if (minCollateral === 0n) return { mode: "SKIP", reason: "NO_REDEEMABLE_COLLATERAL" };
   const flashAmount = principal + (principal * (costs.loanBufferBps ?? 0n) + 9_999n) / 10_000n;
   const step = (pool, zeroForOne, amountIn) => ({ pool, zeroForOne, amountIn, minOut: 1n, priceLimit: 0n });
-  const routes = search.routes.map((id) => {
+  const candidates = routeIds.map((routeId) => ({ routeId, arbInput: routeId === "direct" ? 0n : costs.arbInput }));
+  const seen = new Set(candidates.map(({ routeId, arbInput }) => `${routeId}:${arbInput}`));
+  let budget = hintSimulationBudget;
+  for (const hint of search.hints ?? []) {
+    const arbInput = hint?.routeId === "direct" ? 0n : hint?.arbInput ?? costs.arbInput;
+    const key = `${hint?.routeId}:${arbInput}`;
+    if (!routeIds.includes(hint?.routeId) || typeof arbInput !== "bigint" || arbInput < 0n
+      || (hint.routeId !== "direct" && arbInput === 0n) || seen.has(key) || budget === 0) continue;
+    seen.add(key);
+    budget--;
+    candidates.push({ routeId: hint.routeId, arbInput });
+  }
+  const routes = candidates.map(({ routeId: id, arbInput }) => {
     const direct = id === "direct";
     const buy = id === "sale-first" ? sale : alternative;
     const sell = id === "sale-first" ? alternative : sale;
@@ -117,7 +132,7 @@ export async function quoteModularSize(context, { borrower, seizedAssets, princi
       principal: flashAmount,
       costReserve: direct ? costs.baseCost : costs.combinedCost, minNetSurplus: 1n,
       deadline: block.timestamp + costs.deadlineSeconds,
-      steps: [step(sale, !loanFirst, 0n), ...(!direct ? [step(buy, loanFirst, costs.arbInput), step(sell, !loanFirst, 0n)] : [])],
+      steps: [step(sale, !loanFirst, 0n), ...(!direct ? [step(buy, loanFirst, arbInput), step(sell, !loanFirst, 0n)] : [])],
     };
   });
   const quotes = await Promise.all(routes.map(async (route) => {
