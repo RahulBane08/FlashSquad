@@ -180,6 +180,8 @@ test("hints add sized candidates within their own budget and never replace the b
     { routeId: "arbitrary-call", arbInput: 5n },
     { routeId: "alternative-first", arbInput: 0n },
     { routeId: "alternative-first", arbInput: 7 },
+    { routeId: "alternative-first", arbInput: { toString: null } },
+    { routeId: "alternative-first", arbInput: 41n }, // above 4x the configured arb input
     { routeId: "alternative-first", arbInput: 30n }, // added: second and last hint simulation
     { routeId: "alternative-first", arbInput: 31n }, // over budget
   ];
@@ -193,4 +195,20 @@ test("hints add sized candidates within their own budget and never replace the b
   const baseline = await quoteModularSize(context, position, hintCosts, { routes: [] });
   assert.equal(simulated.length, routeIds.length);
   assert.equal(baseline.expectedNet, 20n);
+});
+
+test("a failing hint simulation drops only that hint and keeps the baseline quote", async () => {
+  const simulated = [];
+  const context = hintMarket((route) => {
+    if (route.steps[1]?.amountIn === 25n) throw new Error("hint call timed out");
+    return route.steps.length === 3 ? 20n : 10n;
+  }, simulated);
+  const result = await quoteModularSize(context, { borrower: "fixture", principal: 100n, seizedAssets: 120n }, hintCosts,
+    { hints: [{ routeId: "sale-first", arbInput: 25n }] });
+  assert.equal(simulated.length, routeIds.length + 1);
+  assert.equal(result.mode, "LIQUIDATION_PLUS_ARB");
+  assert.equal(result.expectedNet, 20n);
+  const failing = hintMarket((route) => { if (route.steps.length === 1) throw new Error("baseline call timed out"); return 20n; }, []);
+  await assert.rejects(quoteModularSize(failing, { borrower: "fixture", principal: 100n, seizedAssets: 120n }, hintCosts, { hints: [] }),
+    /baseline call timed out/);
 });

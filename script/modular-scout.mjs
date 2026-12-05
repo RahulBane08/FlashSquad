@@ -81,6 +81,7 @@ export function simulateModularPlan({ client, executor, account }, plan, blockNu
 
 // Every approved route is always simulated. Agent hints are extra candidates, never a filter.
 export const hintSimulationBudget = 2;
+export const hintArbInputMultiple = 4n;
 
 export async function selectModularSearch(context, chooseRoute) {
   const defaults = { source: "rules", routes: routeIds, hints: [] };
@@ -115,10 +116,12 @@ export async function quoteModularSize(context, { borrower, seizedAssets, princi
   const seen = new Set(candidates.map(({ routeId, arbInput }) => `${routeId}:${arbInput}`));
   let budget = hintSimulationBudget;
   for (const hint of search.hints ?? []) {
-    const arbInput = hint?.routeId === "direct" ? 0n : hint?.arbInput ?? costs.arbInput;
-    const key = `${hint?.routeId}:${arbInput}`;
-    if (!routeIds.includes(hint?.routeId) || typeof arbInput !== "bigint" || arbInput < 0n
-      || (hint.routeId !== "direct" && arbInput === 0n) || seen.has(key) || budget === 0) continue;
+    if (!routeIds.includes(hint?.routeId)) continue;
+    const arbInput = hint.routeId === "direct" ? 0n : hint.arbInput ?? costs.arbInput;
+    if (typeof arbInput !== "bigint" || arbInput > costs.arbInput * hintArbInputMultiple
+      || (hint.routeId !== "direct" && arbInput <= 0n)) continue;
+    const key = `${hint.routeId}:${arbInput}`;
+    if (seen.has(key) || budget === 0) continue;
     seen.add(key);
     budget--;
     candidates.push({ routeId: hint.routeId, arbInput });
@@ -135,7 +138,7 @@ export async function quoteModularSize(context, { borrower, seizedAssets, princi
       steps: [step(sale, !loanFirst, 0n), ...(!direct ? [step(buy, loanFirst, arbInput), step(sell, !loanFirst, 0n)] : [])],
     };
   });
-  const quotes = await Promise.all(routes.map(async (route) => {
+  const quotes = await Promise.all(routes.map(async (route, index) => {
     try {
       const { result } = await simulateModularPlan(context, route, block.number);
       if (context.aave) {
@@ -148,6 +151,8 @@ export async function quoteModularSize(context, { borrower, seizedAssets, princi
         debt: result.debt, cost: route.costReserve, state: block.hash,
         proceeds: result.netSurplus + result.debt + route.costReserve };
     } catch (error) {
+      // A hint only ever adds a candidate, so its failure drops that candidate and leaves the baseline quote.
+      if (index >= routeIds.length) return null;
       const name = revertName(error);
       if (["BelowMinimumSurplus", "InvalidFill"].includes(name) || (context.aave && aaveUnavailable.includes(name))) return null;
       throw error;
