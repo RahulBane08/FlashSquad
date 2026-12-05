@@ -1,0 +1,56 @@
+{
+  "morpho": "0xb62274d44e52dd8ad576319cf070b2397e78bc8d",
+  "marketId": "0xd486dabb11622b5534418c028f7a88fcec428f409ced00a8d59ccf53db0f6cfe",
+  "fromBlock": "67707173",
+  "quotePolicy": {
+    "executor": "0x27ed5ca81808249e3061cd739b0e0a6095c0f905",
+    "strategyId": "0x8521e6f46ff54c271b07914de5a0f0dfac4002564e9813c84dda0ad0571561e5",
+    "salePool": {
+      "currency0": "0x3903f9044376358fb5a7f67681a21e95ba894032",
+      "currency1": "0x4ad57a5253b95c38a3f1f37d1224f6faa3bfc58f",
+      "fee": 500,
+      "tickSpacing": 10,
+      "hooks": "0x0000000000000000000000000000000000000000"
+    },
+    "alternativePool": {
+      "currency0": "0x3903f9044376358fb5a7f67681a21e95ba894032",
+      "currency1": "0x4ad57a5253b95c38a3f1f37d1224f6faa3bfc58f",
+      "fee": 3000,
+      "tickSpacing": 60,
+      "hooks": "0x0000000000000000000000000000000000000000"
+    },
+    "minimumNet": "10000000000000000000",
+    "baseCost": "10000000000000000000",
+    "combinedCost": "12000000000000000000",
+    "arbInput": "100000000000000000000"
+  },
+  "chainId": 84532,
+  "governedAccount": "0xFFf7977538331AF5fFDDd65cA99dC6B3bc3c0234",
+  "adapter": "0x172d9c92bfb73fa61c0ccd94243982f34a611fcc",
+  "borrower": "0x80f78D0582769f2053DeFE1700962305E0Bea028",
+  "manager": "0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408",
+  "policyVersion": "4",
+  "surplusSplit": {
+    "lpBps": 8000,
+    "agentsBps": 1500,
+    "treasuryBps": 500
+  },
+  "environment": "base-sepolia-seeded-morpho",
+  "route": "LIQUIDATION_PLUS_ARB",
+  "borrowHash": "0x8bff8099ad7e9e6c74b196eed2093325071adf5e6b9b58110bbdce408e3f4f62",
+  "hash": "0x61e8ad26f252364da0ac23bc55cf04db262e52220e6b82d045c8d90f03e53f02",
+  "block": "67707342",
+  "gasUsed": "1651061",
+  "payout": {
+    "strategyId": "0x8521e6f46ff54c271b07914de5a0f0dfac4002564e9813c84dda0ad0571561e5",
+    "borrower": "0x80f78D0582769f2053DeFE1700962305E0Bea028",
+    "version": "4",
+    "principal": "900900000000000000000",
+    "debt": "900000000000000000000",
+    "donation": "234574878408821523164",
+    "netSurplus": "293218598011026903955",
+    "costReserve": "12000000000000000000",
+    "eachAgent": "14660929900551345197",
+    "treasuryPayout": "14660929900551345200"
+  }
+}

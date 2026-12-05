@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -37,11 +37,15 @@ const chain = networkConfig?.chain ?? foundry;
 const modular = process.env.DEMO_STRATEGY === "modular";
 const morphoArtifactFile = process.env.FLASHSQUAD_MORPHO_ARTIFACT;
 const oracleArtifactFile = process.env.FLASHSQUAD_ORACLE_ARTIFACT;
+const workerConfigFile = process.env.FLASHSQUAD_MORPHO_CONFIG_OUT;
 const actualMorpho = Boolean(morphoArtifactFile || oracleArtifactFile);
 if (actualMorpho) {
-  assert.ok(modular && !publicDemo && morphoArtifactFile && oracleArtifactFile,
-    "The official Morpho fixture requires both artifacts and the local modular demo");
+  assert.ok(modular && morphoArtifactFile && oracleArtifactFile,
+    "The official Morpho fixture requires both artifacts and the modular demo");
+  assert.ok(!publicDemo || (network === "base-sepolia" && workerConfigFile),
+    "A public Morpho fixture requires Base Sepolia and a worker config output path");
 }
+if (workerConfigFile) assert.ok(actualMorpho && !existsSync(workerConfigFile), "Use a new output file for the Morpho fixture");
 const liquidationDemo = publicDemo || modular || process.env.DEMO_STRATEGY === "liquidation";
 const skewLiquidation = liquidationDemo && process.env.DEMO_LIQUIDATION_SKEW === "1";
 const hopCount = Number(process.env.DEMO_HOPS ?? "2");
@@ -379,7 +383,8 @@ async function demo(client, url) {
   assert.deepEqual(allowedTargets.map((item) => item.toLowerCase()), [executor.toLowerCase()]);
 
   if (liquidationDemo) {
-    const borrower = keys.recovery.address;
+    const borrowerWallet = publicDemo && actualMorpho ? owner : wallet(keys.recovery);
+    const borrower = borrowerWallet.account.address;
     const seededDebt = parseEther(actualMorpho ? "900" : "1000");
     const seededCollateral = parseEther("1200");
     let scanFrom;
@@ -393,7 +398,7 @@ async function demo(client, url) {
       await send(owner, lender, lenderArtifact.abi, "supply", [market, supply, 0n, keys.owner.address, "0x"]);
       await send(owner, weth, fixtureArtifact.abi, "approve", [lender, seededCollateral]);
       await send(owner, lender, lenderArtifact.abi, "supplyCollateral", [market, seededCollateral, borrower, "0x"]);
-      await send(wallet(keys.recovery), lender, lenderArtifact.abi, "borrow", [market, seededDebt, 0n, borrower, borrower]);
+      await send(borrowerWallet, lender, lenderArtifact.abi, "borrow", [market, seededDebt, 0n, borrower, borrower]);
       await send(owner, oracle, oracleArtifact.abi, "setPrice", [8n * 10n ** 35n]);
     } else {
       await send(owner, weth, fixtureArtifact.abi, "approve", [lender, seededCollateral]);
@@ -412,6 +417,8 @@ async function demo(client, url) {
     if (modular) {
       const adapter = await deploy(compiled("MorphoLiquidationAdapter", "LiquidationAdapter"), [executor, lender, market]);
       const strategyId = keccak256(stringToHex("FlashSquad fixture"));
+      const quoteCosts = { minimumNet: parseEther("10"), baseCost: parseEther("10"), combinedCost: parseEther("12"),
+        arbInput: parseEther("100") };
       const requestFor = (key, name, args, gasLimit = 1_500_000n) => {
         const signature = modularSignatures[name];
         const data = encodeFunctionData({ abi: executorArtifact.abi, functionName: name, args });
@@ -454,6 +461,17 @@ async function demo(client, url) {
       assert.equal(current.version, before.version + 1n);
       assert.deepEqual(current.split, surplusSplit);
 
+      if (workerConfigFile) {
+        const config = {
+          morpho: lender, marketId, fromBlock: scanFrom.toString(),
+          quotePolicy: { executor, strategyId, salePool: poolA, alternativePool: poolB, ...quoteCosts },
+        };
+        writeFileSync(workerConfigFile, JSON.stringify(config, (_, value) => typeof value === "bigint" ? String(value) : value, 2)
+          + "\n", { flag: "wx", mode: 0o600 });
+        return { name: productName, chainId: chain.id, governedAccount, executor, adapter, lender, borrower,
+          marketId, manager, scanFrom, strategyId, policyVersion: current.version, surplusSplit, workerConfigFile };
+      }
+
       const simulate = (trade, blockNumber) => client.simulateContract({
         address: executor, abi: executorArtifact.abi, functionName: "executePlan", args: [trade],
         account: governedAccount, blockNumber,
@@ -473,8 +491,7 @@ async function demo(client, url) {
         client, executor, strategyId, morpho: lender, marketId, salePool: poolA, alternativePool: poolB, block: quoteBlock,
       });
       const search = await selectModularSearch(context, createScoutRoutePolicy());
-      const costs = { minimumNet: parseEther("10"), baseCost: parseEther("10"), combinedCost: parseEther("12"),
-        arbInput: parseEther("100"), deadlineSeconds: publicDemo ? 900n : 120n };
+      const costs = { ...quoteCosts, deadlineSeconds: publicDemo ? 900n : 120n };
       let reviewed;
       for (const size of sizes) {
         const candidate = await quoteModularSize(context, size, costs, search);

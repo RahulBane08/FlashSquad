@@ -12,10 +12,14 @@ import { createScoutRoutePolicy } from "./scout-route-policy.mjs";
 import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.mjs";
 
 const [filename, ...flags] = process.argv.slice(2);
-assert.ok(filename && flags.every((flag) => ["--watch", "--submit"].includes(flag))
-  && new Set(flags).size === flags.length, "Pass a modular Scout config with optional --watch and --submit");
+const replayFlags = flags.filter((flag) => /^--at-block=\d+$/.test(flag));
+assert.ok(filename && flags.every((flag) => ["--watch", "--submit"].includes(flag) || replayFlags.includes(flag))
+  && new Set(flags).size === flags.length && replayFlags.length <= 1,
+  "Pass a modular Scout config with optional --watch, --submit, or --at-block=<number>");
 const submit = flags.includes("--submit");
 const watch = flags.includes("--watch");
+const replayBlock = replayFlags.length ? BigInt(replayFlags[0].slice("--at-block=".length)) : null;
+assert.ok(replayBlock === null || (!submit && !watch), "Historical replay is read-only and single-shot");
 const config = JSON.parse(await readFile(filename, "utf8"));
 const { marketId, quotePolicy } = config;
 const morpho = getAddress(config.morpho);
@@ -23,6 +27,7 @@ const executor = getAddress(quotePolicy.executor);
 assert.match(config.fromBlock, /^\d+$/);
 for (const id of [marketId, quotePolicy.strategyId]) assert.match(id, /^0x[0-9a-f]{64}$/i);
 const fromBlock = BigInt(config.fromBlock);
+assert.ok(replayBlock === null || replayBlock >= fromBlock, "Historical replay precedes the configured scan start");
 const url = new URL(process.env.MORPHO_SCOUT_RPC_URL ?? "http://127.0.0.1:8545");
 const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
 assert.ok(loopback || url.protocol === "https:", "Remote RPC must use HTTPS");
@@ -99,14 +104,14 @@ function recover(entry, block) {
 }
 
 async function tick() {
-  const block = await client.getBlock({ blockTag: "latest" });
+  const block = await client.getBlock(replayBlock === null ? { blockTag: "latest" } : { blockNumber: replayBlock });
   const pending = signer?.outbox.pending(signer.scope);
   if (pending) {
     report(await recover(pending, block));
     return;
   }
   if (block.hash === last || block.number < fromBlock) return;
-  const stable = chain === foundry ? block : await client.getBlock({ blockTag: "finalized" });
+  const stable = chain === foundry || replayBlock !== null ? block : await client.getBlock({ blockTag: "finalized" });
   if (stable.number >= cursor) {
     finalized = await discoverMorphoBorrowers({ client, morpho, marketId, fromBlock: cursor, block: stable, known: finalized });
     cursor = stable.number + 1n;
@@ -136,6 +141,7 @@ async function tick() {
     }
   }
   if (!best || !signer) {
+    assert.equal((await client.getBlock({ blockNumber: block.number })).hash, block.hash, "Quote snapshot changed");
     last = block.hash;
     report({ status: best ? "QUOTED" : "BELOW_FLOOR", blockNumber: block.number, discovery: search, quote: best });
     return;
@@ -161,8 +167,11 @@ async function tick() {
     day: new Date(Number(block.timestamp) * 1_000).toISOString().slice(0, 10),
     gasCap: gas * fees.maxFeePerGas, dailyLimit: signer.dailyLimit,
   });
-  if (entry) report(await recover(entry, block));
-  else {
+  if (entry) {
+    const outcome = await recover(entry, block);
+    report({ ...outcome, borrower: best.trade.borrower, strategyId: best.trade.strategyId,
+      route: best.mode, expectedNet: best.expectedNet, discovery: search, review });
+  } else {
     last = block.hash;
     report({ status: "OUTBOX_OR_BUDGET_LIMIT" });
   }
