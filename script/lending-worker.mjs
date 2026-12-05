@@ -135,9 +135,10 @@ const scoutPolicy = createScoutPriorityPolicy(ai);
 const scout = scoutPolicy && createBackgroundAgent({ produce: scoutPolicy, keyOf: scoutInputKey,
   onError: (error) => report({ status: "SCOUT_AGENT_FAILED", error: error?.message ?? String(error) }) });
 // Sniper sizes an extra arbitrage leg from the pool gap, also in the background.
+const reportSniperFailure = (error) => report({ status: "SNIPER_AGENT_FAILED", error: error?.message ?? String(error) });
 const sniperPolicy = createSniperPolicy(ai);
 const sniper = sniperPolicy && createBackgroundAgent({ produce: sniperPolicy, keyOf: sniperInputKey,
-  onError: (error) => report({ status: "SNIPER_AGENT_FAILED", error: error?.message ?? String(error) }) });
+  onError: reportSniperFailure });
 const report = (value) => console.log(JSON.stringify({ chainId, ...value }, (_, item) => typeof item === "bigint" ? String(item) : item));
 const discoverBorrowers = aave ? discoverAaveBorrowers : discoverMorphoBorrowers;
 const source = aave ? { client, pool: aave.pool, pair } : { client, morpho, marketId };
@@ -212,15 +213,22 @@ async function tick() {
   const eligible = opportunities.filter(({ borrower, sizes }) => sizes?.length && anchors.get(borrower)
     && !signer?.outbox.get(opportunityId(borrower)) && !signer?.outbox.claimed(positionKey(borrower)))
     .map((opportunity) => ({ ...opportunity, key: positionKey(opportunity.borrower) }));
+  const loadContext = () => loadModularMarket({
+    chainId, client, executor, strategyId: quotePolicy.strategyId, aave, morpho, marketId, salePool: quotePolicy.salePool,
+    alternativePool: quotePolicy.alternativePool, block, marketCollateral: scan.collateralToken,
+  });
   if (eligible.length === 0) {
+    if (sniper) {
+      // Warm the pool gap without delaying the next position scan.
+      void loadContext().then(readPoolSignal).then((signal) => {
+        if (signal) sniper.observe(signal);
+      }).catch(reportSniperFailure);
+    }
     last = block.hash;
     report({ status: "NO_CANDIDATE", blockNumber: block.number, discovered: scan.discovered });
     return;
   }
-  const context = await loadModularMarket({
-    chainId, client, executor, strategyId: quotePolicy.strategyId, aave, morpho, marketId, salePool: quotePolicy.salePool,
-    alternativePool: quotePolicy.alternativePool, block, marketCollateral: scan.collateralToken,
-  });
+  const context = await loadContext();
   const current = hintBinding(context);
   const health = new Map(scan.positions.map(({ borrower, healthFactor, maxBorrow, debt }) => [borrower,
     healthFactor !== undefined ? healthFactor / 10n ** 14n : debt > 0n ? maxBorrow * 10_000n / debt : 0n]));
