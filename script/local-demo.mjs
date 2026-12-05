@@ -17,7 +17,7 @@ import {
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { baseSepolia, foundry, sepolia } from "viem/chains";
 import { DEFAULT_SURPLUS_SPLIT } from "./replay-policy.mjs";
-import { selectLiquidationRoute } from "./liquidation-selector.mjs";
+import { compareFixtureLiquidation } from "./liquidation-scout.mjs";
 import { resolveAgentDirectory } from "./ens-directory.mjs";
 
 const productName = process.env.DEMO_NAME ?? "FlashSquad";
@@ -344,32 +344,14 @@ async function demo(client, url) {
       ]);
     }
 
-    const minimum = parseEther("10");
-    const quoteLiquidation = (trade, blockNumber) => client.simulateContract({
+    const quoteLiquidation = (trade) => client.simulateContract({
       address: executor, abi: executorArtifact.abi, functionName: "executeLiquidation",
-      args: [trade], account: governedAccount, blockNumber,
+      args: [trade], account: governedAccount,
     });
-    async function compareOn(block) {
-      const options = [
-        { arbInput: 0n, reverseCycle: false, costReserve: parseEther("10") },
-        ...[false, true].map((reverseCycle) => ({
-          arbInput: parseEther("100"), reverseCycle, costReserve: parseEther("12"),
-        })),
-      ];
-      const results = await Promise.all(options.map(async (option) => {
-        const trade = { borrower, principal, seizedAssets, ...option, minNetSurplus: 1n,
-          deadline: block.timestamp + (publicDemo ? 900n : 120n) };
-        try {
-          const { result } = await quoteLiquidation(trade, block.number);
-          return { state: block.hash, route: trade, proceeds: result.sale + result.arbGain, debt: result.debt, cost: trade.costReserve };
-        } catch (error) {
-          const revert = error.walk?.((cause) => cause instanceof ContractFunctionRevertedError);
-          if (["BelowMinimumSurplus", "ArbitrageUnprofitable"].includes(revert?.data?.errorName)) return null;
-          throw error;
-        }
-      }));
-      return selectLiquidationRoute(results[0], results.slice(1), minimum);
-    }
+    const compareOn = (block) => compareFixtureLiquidation({
+      client, executor, account: governedAccount, position: { borrower, principal, seizedAssets },
+      block, expiresIn: publicDemo ? 900n : 120n,
+    });
     const proposal = await compareOn(await client.getBlock());
     assert.equal(proposal.mode, skewLiquidation ? "LIQUIDATION_PLUS_ARB" : "LIQUIDATION_ALONE");
     const reviewed = await compareOn(await client.getBlock());

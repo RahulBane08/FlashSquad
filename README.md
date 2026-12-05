@@ -109,6 +109,19 @@ Simulates the route again and signs the exact liquidation parameters and minimum
 
 Checks the signed parameters and submits the transaction. Bloxchain controls which account can submit and which executor contract it may call.
 
+## Read-only Base Sepolia Scout
+
+Scout polls the deployed demo lender at finalized blocks. It reads the borrower, debt, and collateral from chain, then uses the same simulator as the governed demo to compare liquidation alone against the two arbitrage directions. All reads use one pinned block, and the JSON output includes its hash. The current demo positions are already settled, so a live scan should report `NO_OPEN_FIXTURE_POSITION`.
+
+```bash
+npm run scout:testnet
+npm run scout:testnet -- --watch
+npm run scout:testnet -- --recorded
+npm run scout:testnet -- --recorded --combined
+```
+
+The recorded mode reads the state just before each verified settlement. The CLI uses the two recorded Base Sepolia fixture deployments. It has no wallet, signing or transaction submission path. The selected route parameters and estimated surplus use fixture token units. Discovery across real Morpho lending markets is a separate integration.
+
 ## Liquidation route decision
 
 To include the historical Base fork and its route decision in local verification:
