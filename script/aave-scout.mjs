@@ -25,6 +25,9 @@ const dataAbi = parseAbi([
   "function getUserReserveData(address asset,address user) view returns (uint256 aTokenBalance,uint256 stableDebt,uint256 variableDebt,uint256 principalStableDebt,uint256 scaledVariableDebt,uint256 stableBorrowRate,uint256 liquidityRate,uint40 rateLastUpdated,bool collateralEnabled)",
 ]);
 
+// Accounts per multicall: one eth_call per 100 borrowers keeps a tick near the 4 s poll on public RPCs.
+const scanBatch = 100;
+
 export async function discoverAaveBorrowers({ client, pool, pair, fromBlock, block, known = new Map() }) {
   const borrowers = new Map(known);
   for (let start = fromBlock; start <= block.number; start += 2_000n) {
@@ -59,8 +62,8 @@ export async function scanAaveMarket({ client, pool, pair, fromBlock, block, anc
     assert.ok([loanAToken, loanDebtToken, collateralAToken].every((address) => address !== zeroAddress), "Unknown Aave reserve pair");
   }
   let positions = [];
-  for (let offset = 0; offset < accounts.length; offset += 20) {
-    const batch = accounts.slice(offset, offset + 20);
+  for (let offset = 0; offset < accounts.length; offset += scanBatch) {
+    const batch = accounts.slice(offset, offset + scanBatch);
     const results = await client.multicall({
       allowFailure: false, deployless: true, blockNumber: block.number,
       contracts: batch.map((borrower) => ({ address: pool, abi, functionName: "getUserAccountData", args: [borrower] })),
@@ -73,8 +76,8 @@ export async function scanAaveMarket({ client, pool, pair, fromBlock, block, anc
 
   if (pair) {
     const matching = [];
-    for (let offset = 0; offset < positions.length; offset += 20) {
-      const batch = positions.slice(offset, offset + 20);
+    for (let offset = 0; offset < positions.length; offset += scanBatch) {
+      const batch = positions.slice(offset, offset + scanBatch);
       const balances = await client.multicall({
         allowFailure: false, deployless: true, blockNumber: block.number,
         contracts: batch.flatMap(({ borrower }) => pair.map((asset) => ({
