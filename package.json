@@ -11,7 +11,8 @@
     "scout:testnet": "node script/scout-testnet.mjs",
     "scout:morpho": "node script/scout-morpho.mjs",
     "scout:aave": "node script/scout-aave.mjs",
-    "worker:morpho": "node script/morpho-worker.mjs"
+    "worker:morpho": "node script/morpho-worker.mjs",
+    "worker:aave": "node script/lending-worker.mjs"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",
