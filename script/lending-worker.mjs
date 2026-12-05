@@ -77,6 +77,7 @@ assert.ok(costs.minimumNet > 0n && costs.arbInput > 0n && costs.combinedCost >= 
 const gas = 2_300_000n;
 const workerToken = randomUUID();
 let signer;
+assert.ok(!config.payout?.recipients, "Payout recipients moved to the forward setting: rename payout to forward");
 if (submit) {
   const keyFile = process.env.FLASHSQUAD_LOCAL_SIGNERS;
   const outboxFile = process.env.FLASHSQUAD_TX_OUTBOX;

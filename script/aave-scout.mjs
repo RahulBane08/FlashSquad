@@ -25,7 +25,8 @@ const dataAbi = parseAbi([
   "function getUserReserveData(address asset,address user) view returns (uint256 aTokenBalance,uint256 stableDebt,uint256 variableDebt,uint256 principalStableDebt,uint256 scaledVariableDebt,uint256 stableBorrowRate,uint256 liquidityRate,uint40 rateLastUpdated,bool collateralEnabled)",
 ]);
 
-// Accounts per multicall: one eth_call per 100 borrowers keeps a tick near the 4 s poll on public RPCs.
+// Accounts per scan round. viem still splits each round into ~1 KB eth_calls, which the public RPC needs:
+// one unsplit call for 100 accounts is rejected. Fewer rounds still cut a tick's scan from ~7 s to ~3 s.
 const scanBatch = 100;
 
 export async function discoverAaveBorrowers({ client, pool, pair, fromBlock, block, known = new Map() }) {
