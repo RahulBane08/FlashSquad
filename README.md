@@ -113,7 +113,7 @@ The deployment harness supports Base Sepolia and Ethereum Sepolia. It uses the o
 DEMO_NETWORK=base-sepolia FLASHSQUAD_TEST_KEY_FILE=/path/to/test-keys.json npm run demo:local
 ```
 
-The three `flashsquad.eth` agent records are live on Ethereum Sepolia. The names use wildcard resolution under the ENSv2 parent. [ENS registration](https://sepolia.etherscan.io/tx/0x5115d92fc8823438fff86b354fb7f7bfba2a3924e9984c12074c42151b3ed08c)
+The four `flashsquad.eth` agent records (scout, risk, exec, sniper) are live on Ethereum Sepolia. The names use wildcard resolution under the ENSv2 parent. [ENS registration](https://sepolia.etherscan.io/tx/0x5115d92fc8823438fff86b354fb7f7bfba2a3924e9984c12074c42151b3ed08c)
 
 ```bash
 node script/ens-agents.mjs
@@ -191,7 +191,7 @@ The worker saves the signed transaction before submission. A restart checks its 
 
 ### Aave Base Sepolia discovery
 
-`node script/aave-public-setup.mjs` prepares a public Aave liquidation against the live modular executor: two Uniswap v4 WETH/USDC pools, governed Aave strategies with the 80/15/5 split, and a borrower opened at the maximum loan-to-value. It previews by default; `--send` writes and saves progress under `~/.flashsquad/`. `demo/aave-worker.json` runs the worker on that position with ENS identity, the ENS track record and treasury gas top-ups enabled.
+`node script/aave-public-setup.mjs` prepares a public Aave liquidation against the executor named in `demo/aave-worker.json`: two Uniswap v4 WETH/USDC pools, governed Aave strategies with the 80/15/5 split, and a borrower opened at the maximum loan-to-value. It previews by default; `--send` writes and saves progress under `~/.flashsquad/`. `demo/aave-worker.json` runs the worker on that position with ENS identity, the ENS track record and treasury gas top-ups enabled.
 
 `node script/aave-demo-round.mjs` opens a liquidation on cue for the demo. Borrower A supplies WETH, borrows USDC at the maximum loan-to-value, then withdraws collateral until its health factor is 1.002, so the next 0.2% ETH tick makes it liquidatable and the running worker settles it. Each step is chosen from on-chain state, so a rerun resumes where the last one stopped and leaves a parked position alone. It previews by default; `--send` writes. `--collateral` and `--target-hf` (basis points) change the size and the buffer. [First settlement on cue](https://sepolia.basescan.org/tx/0xbf197fdfd755971ea74921255216c0c03bda79c441032999f3d5d17823899cf7)
 

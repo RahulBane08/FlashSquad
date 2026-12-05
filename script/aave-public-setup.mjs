@@ -17,7 +17,8 @@ const home = process.env.HOME;
 const keyFile = process.env.FLASHSQUAD_TEST_KEY_FILE ?? `${home}/.flashsquad/sepolia-keys.json`;
 const stateFile = `${home}/.flashsquad/aave-setup-state.json`;
 const borrowerFile = `${home}/.flashsquad/aave-borrowers.json`;
-const executor = getAddress("0x27ed5ca81808249e3061cd739b0e0a6095c0f905");
+// The executor the Aave worker runs on, so a fresh setup lands where the worker looks.
+const executor = getAddress(JSON.parse(readFileSync(new URL("../demo/aave-worker.json", import.meta.url), "utf8")).quotePolicy.executor);
 const aavePool = getAddress("0x8bAB6d1b75f19e9eD9fCe8b9BD338844fF79aE27");
 const oracle = getAddress("0x943b0dE18d4abf4eF02A85912F8fc07684C141dF");
 const faucet = getAddress("0xD9145b5F45Ad4519c7ACcD6E0A4A82e83bB8A6Dc");
