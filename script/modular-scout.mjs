@@ -115,7 +115,7 @@ export async function quoteModularSize(context, { borrower, seizedAssets, princi
   if (minCollateral === 0n) return { mode: "SKIP", reason: "NO_REDEEMABLE_COLLATERAL" };
   const flashAmount = principal + (principal * (costs.loanBufferBps ?? 0n) + 9_999n) / 10_000n;
   const step = (pool, zeroForOne, amountIn) => ({ pool, zeroForOne, amountIn, minOut: 1n, priceLimit: 0n });
-  const candidates = routeIds.map((routeId) => ({ routeId, arbInput: routeId === "direct" ? 0n : costs.arbInput }));
+  const candidates = routeIds.map((routeId) => ({ routeId, arbInput: routeId === "direct" ? 0n : costs.arbInput, agent: "baseline" }));
   const seen = new Set(candidates.map(({ routeId, arbInput }) => `${routeId}:${arbInput}`));
   let budget = hintSimulationBudget;
   const current = hintBinding(context);
@@ -128,7 +128,7 @@ export async function quoteModularSize(context, { borrower, seizedAssets, princi
     if (seen.has(key) || budget === 0) continue;
     seen.add(key);
     budget--;
-    candidates.push({ routeId: hint.routeId, arbInput });
+    candidates.push({ routeId: hint.routeId, arbInput, agent: typeof hint.agent === "string" ? hint.agent : "agent" });
   }
   const routes = candidates.map(({ routeId: id, arbInput }) => {
     const direct = id === "direct";
@@ -164,8 +164,9 @@ export async function quoteModularSize(context, { borrower, seizedAssets, princi
   }));
   const { route, ...decision } = selectLiquidationRoute(quotes[0], quotes.slice(1), costs.minimumNet);
   if (!route) return decision;
-  const selected = quotes.find((quote) => quote?.route === route);
-  return { ...decision, expectedDebt: selected.debt,
+  const index = quotes.findIndex((quote) => quote?.route === route);
+  const selected = quotes[index];
+  return { ...decision, agent: candidates[index].agent, expectedDebt: selected.debt,
     trade: { ...route, minNetSurplus: decision.minimumProceeds - selected.debt - route.costReserve } };
 }
 

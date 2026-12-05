@@ -1,0 +1,97 @@
+import { hintIsFresh } from "./agent-hints.mjs";
+
+// Runs an agent off the worker's critical path. observe() starts at most one model call and returns at once.
+// A result is served only while the agent's input key is unchanged; any change in its input makes it stale.
+export function createBackgroundAgent({ produce, keyOf, minIntervalMs = 30_000, now = Date.now, onError = () => {} }) {
+  let running = null;
+  let done = null;
+  let lastStart = -Infinity;
+  return {
+    observe(input) {
+      const key = keyOf(input);
+      if (running || done?.key === key || now() - lastStart < minIntervalMs) return;
+      lastStart = now();
+      running = (async () => produce(input))()
+        .then((value) => { done = { key, value }; }, (error) => { onError(error); })
+        .finally(() => { running = null; });
+    },
+    latest: (input) => (done && done.key === keyOf(input) ? done.value : null),
+    settled: () => running ?? Promise.resolve(),
+  };
+}
+
+// Scout input: the liquidatable positions at one snapshot. Its key is the market binding and each position's state,
+// so a new borrow, repayment or liquidation (a new state) discards the previous ranking.
+export const scoutInputKey = ({ binding, positions }) => JSON.stringify([binding.chainId, binding.strategyId,
+  String(binding.version), positions.map(({ borrower, key }) => `${borrower.toLowerCase()}@${key}`).sort()]);
+
+export const scoutSizeBps = [2500, 5000, 10000];
+export const scoutQuoteBudget = 2;
+
+export function createScoutPriorityPolicy(ai) {
+  if (!ai) return null;
+  return async ({ positions }) => {
+    const shown = positions.slice(0, 16);
+    const answer = await ai({
+      system: "You rank liquidatable lending positions for a liquidation desk. Every position is already quoted at full size by a deterministic baseline; your ranking only adds up to two extra quotes. List up to four position indexes, most valuable first: prefer large debt and the lowest health factor. Choose sizeBps 10000 for full size, or 5000 or 2500 for a partial liquidation when the pools look thin relative to the debt.",
+      user: shown.map(({ debt, collateral, healthFactorBps }, index) => ({ index, debt: String(debt),
+        collateral: String(collateral), healthFactorBps: String(healthFactorBps) })),
+      maxTokens: 48,
+      schema: {
+        type: "object",
+        properties: {
+          order: { type: "array", items: { type: "integer", minimum: 0, maximum: shown.length - 1 }, maxItems: 4 },
+          sizeBps: { type: "integer", enum: scoutSizeBps },
+        },
+        required: ["order", "sizeBps"], additionalProperties: false,
+      },
+    });
+    const { order, sizeBps } = answer?.result ?? {};
+    if (!Array.isArray(order) || !scoutSizeBps.includes(sizeBps)) return null;
+    const picked = [...new Set(order.filter((index) => Number.isSafeInteger(index) && index >= 0 && index < shown.length))];
+    return { order: picked.slice(0, 4).map((index) => shown[index].borrower), sizeBps,
+      ...(answer.outputTokens === undefined ? {} : { outputTokens: answer.outputTokens }) };
+  };
+}
+
+// Turns a Scout ranking into hints bound to the snapshot the worker is quoting.
+export function scoutHints(ranking, { binding, positions }) {
+  if (!ranking) return [];
+  const states = new Map(positions.map(({ borrower, key }) => [borrower.toLowerCase(), key]));
+  return ranking.order.filter((borrower) => states.has(borrower.toLowerCase())).map((borrower) => ({
+    agent: "scout", binding, borrower, state: states.get(borrower.toLowerCase()), sizeBps: ranking.sizeBps }));
+}
+
+// The baseline always quotes the largest positions at every size. Scout hints only add quotes, within their own budget:
+// a position outside the baseline, or (Aave) a partial size of a ranked position.
+export function planCandidates({ opportunities, limit = 8, hints = [], current, partialSizes = false }) {
+  const byDebt = [...opportunities].sort((a, b) => (a.debt > b.debt ? -1 : a.debt < b.debt ? 1 : 0));
+  const baseline = byDebt.slice(0, limit).map((opportunity) => ({ ...opportunity, agent: "baseline" }));
+  const quoted = new Set(baseline.map(({ key }) => key));
+  const added = [];
+  let budget = scoutQuoteBudget;
+  for (const hint of hints) {
+    if (budget === 0) break;
+    if (!hintIsFresh(hint, current) || typeof hint.borrower !== "string") continue;
+    const opportunity = byDebt.find(({ borrower, key }) => borrower.toLowerCase() === hint.borrower.toLowerCase()
+      && key === hint.state);
+    if (!opportunity) continue;
+    if (!quoted.has(opportunity.key)) {
+      quoted.add(opportunity.key);
+      const sizes = opportunity.sizes.slice(0, budget);
+      budget -= sizes.length;
+      added.push({ ...opportunity, sizes, agent: "scout" });
+    }
+    const [full] = opportunity.sizes;
+    if (partialSizes && budget > 0 && scoutSizeBps.includes(hint.sizeBps) && hint.sizeBps < 10_000) {
+      const principal = full.principal * BigInt(hint.sizeBps) / 10_000n;
+      const sizeKey = `${opportunity.key}#${hint.sizeBps}`;
+      if (principal > 0n && !quoted.has(sizeKey)) {
+        quoted.add(sizeKey);
+        budget--;
+        added.push({ ...opportunity, sizes: [{ ...full, principal }], agent: "scout" });
+      }
+    }
+  }
+  return [...baseline, ...added];
+}

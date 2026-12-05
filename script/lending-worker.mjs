@@ -9,8 +9,9 @@ import { discoverMorphoBorrowers, scanMorphoMarket } from "./morpho-scout.mjs";
 import { aaveBaseSepoliaPool, discoverAaveBorrowers, scanAaveMarket } from "./aave-scout.mjs";
 import { loadModularMarket, quoteModularSize, selectModularSearch, modularAbi } from "./modular-scout.mjs";
 import { signReviewedModularPlan } from "./modular-governance.mjs";
-import { opportunityKey } from "./agent-hints.mjs";
-import { createScoutRoutePolicy } from "./scout-route-policy.mjs";
+import { hintBinding, opportunityKey } from "./agent-hints.mjs";
+import { createBackgroundAgent, createScoutPriorityPolicy, planCandidates, scoutHints, scoutInputKey } from "./swarm.mjs";
+import { createScoutRoutePolicy, createWorkersAi } from "./scout-route-policy.mjs";
 import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.mjs";
 import { createTrackRecorder, recordSettlement, verifyAgentIdentity } from "./ens-directory.mjs";
 import { checkTopupRoles, readTopupLimits, runAgentTopup, runFundingRules } from "./agent-topup.mjs";
@@ -100,7 +101,12 @@ if (submit) {
   signer = { funding, keys, ensWriter, risk, exec, abi, feeCap, dailyLimit, scope: `${chainId}:${exec.account.address.toLowerCase()}`, outbox: openSubmissionOutbox(outboxFile) };
 }
 
-const model = createScoutRoutePolicy();
+const ai = createWorkersAi();
+const model = createScoutRoutePolicy(process.env, fetch, Date.now, ai);
+// Scout ranks liquidatable positions in the background; the tick never waits for it.
+const scoutPolicy = createScoutPriorityPolicy(ai);
+const scout = scoutPolicy && createBackgroundAgent({ produce: scoutPolicy, keyOf: scoutInputKey,
+  onError: (error) => report({ status: "SCOUT_AGENT_FAILED", error: error?.message ?? String(error) }) });
 let lastModelChoice;
 const chooseRoute = model && (async (signal) => {
   const premium = signal.alternativeCollateralPremiumBps;
@@ -168,10 +174,10 @@ async function tick() {
       sizes: [{ principal: debtInReserve, seizedAssets: collateralInReserve }] })) : scan.positions;
   const positionKey = (borrower) => opportunityKey({ lender: aave ? aave.pool : morpho,
     market: aave ? `${aave.loan}/${aave.collateral}` : marketId, borrower, state: anchors.get(borrower) });
-  const candidates = opportunities.filter(({ borrower, sizes }) => sizes?.length && anchors.get(borrower)
+  const eligible = opportunities.filter(({ borrower, sizes }) => sizes?.length && anchors.get(borrower)
     && !signer?.outbox.get(opportunityId(borrower)) && !signer?.outbox.claimed(positionKey(borrower)))
-    .sort((a, b) => a.debt > b.debt ? -1 : a.debt < b.debt ? 1 : 0).slice(0, 8);
-  if (candidates.length === 0) {
+    .map((opportunity) => ({ ...opportunity, key: positionKey(opportunity.borrower) }));
+  if (eligible.length === 0) {
     last = block.hash;
     report({ status: "NO_CANDIDATE", blockNumber: block.number, discovered: scan.discovered });
     return;
@@ -180,12 +186,31 @@ async function tick() {
     chainId, client, executor, strategyId: quotePolicy.strategyId, aave, morpho, marketId, salePool: quotePolicy.salePool,
     alternativePool: quotePolicy.alternativePool, block, marketCollateral: scan.collateralToken,
   });
+  const current = hintBinding(context);
+  const health = new Map(scan.positions.map(({ borrower, healthFactor, maxBorrow, debt }) => [borrower,
+    healthFactor !== undefined ? healthFactor / 10n ** 14n : debt > 0n ? maxBorrow * 10_000n / debt : 0n]));
+  const scoutInput = { binding: current, positions: [...eligible].sort((a, b) => (a.debt > b.debt ? -1 : a.debt < b.debt ? 1 : 0))
+    .map(({ borrower, key, debt, sizes }) => ({ borrower, key, debt, collateral: sizes[0].seizedAssets,
+      healthFactorBps: health.get(borrower) ?? 0n })) };
+  scout?.observe(scoutInput);
+  const candidates = planCandidates({ opportunities: eligible, current, partialSizes: Boolean(aave),
+    hints: scoutHints(scout?.latest(scoutInput), scoutInput) });
   const search = await selectModularSearch(context, chooseRoute);
   let best;
-  for (const { borrower, sizes } of candidates) {
+  for (const { borrower, sizes, agent } of candidates) {
     for (const size of sizes) {
-      const quote = await quoteModularSize(context, { borrower, ...size }, costs, search);
-      if (quote.trade && (!best || quote.expectedNet > best.expectedNet)) best = quote;
+      let quote;
+      try {
+        quote = await quoteModularSize(context, { borrower, ...size }, costs, search);
+      } catch (error) {
+        // A Scout addition only ever adds a quote; its failure leaves the baseline candidates.
+        if (agent === "baseline") throw error;
+        report({ status: "SCOUT_QUOTE_FAILED", borrower, error: error?.shortMessage ?? error?.message });
+        continue;
+      }
+      if (quote.trade && (!best || quote.expectedNet > best.expectedNet)) {
+        best = { ...quote, agent: quote.agent === "baseline" ? agent : quote.agent };
+      }
     }
   }
   if (!best || !signer) {
@@ -229,7 +254,7 @@ async function tick() {
     if (entry) {
       const outcome = await recover(entry, block);
       report({ ...outcome, borrower: best.trade.borrower, strategyId: best.trade.strategyId,
-        route: best.mode, expectedNet: best.expectedNet, discovery: search, review });
+        route: best.mode, expectedNet: best.expectedNet, winner: best.agent, discovery: search, review });
     } else {
       last = block.hash;
       report({ status: "OUTBOX_OR_BUDGET_LIMIT" });

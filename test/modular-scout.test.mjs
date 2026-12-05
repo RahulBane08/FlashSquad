@@ -235,3 +235,12 @@ test("hints bound to another chain, strategy, version or an old snapshot add no 
   assert.equal(await quoted(undefined), 0);
   assert.equal(await quoted(binding, { chainId: undefined }), 0); // the quote itself is unbound
 });
+
+test("the selected route names the agent that proposed it", async () => {
+  const position = { borrower: "fixture", principal: 100n, seizedAssets: 120n };
+  const pick = async (netOf) => (await quoteModularSize(hintMarket(netOf, []), position, hintCosts,
+    { hints: [{ agent: "sniper", binding, routeId: "sale-first", arbInput: 25n }] })).agent;
+  assert.equal(await pick((route) => (route.steps[1]?.amountIn === 25n ? 40n : 10n)), "sniper");
+  assert.equal(await pick((route) => (route.steps.length === 3 && route.steps[1].amountIn === 10n ? 40n : 10n)), "baseline");
+  assert.equal(await pick(() => 10n), "baseline"); // a tie stays with the baseline
+});

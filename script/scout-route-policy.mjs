@@ -1,7 +1,8 @@
 const model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 export const routeIds = ["direct", "sale-first", "alternative-first"];
 
-export function createScoutRoutePolicy(env = process.env, fetchModel = fetch, now = Date.now) {
+// One Workers AI client per process, shared by every agent, so they all count against the same daily cap.
+export function createWorkersAi(env = process.env, fetchModel = fetch, now = Date.now) {
   const account = env.CLOUDFLARE_ACCOUNT_ID;
   const token = env.CLOUDFLARE_API_TOKEN;
   if (env.FLASHSQUAD_SCOUT_AI !== "1" || !/^[a-f0-9]{32}$/i.test(account ?? "") || !token) return null;
@@ -11,7 +12,7 @@ export function createScoutRoutePolicy(env = process.env, fetchModel = fetch, no
   let day;
   let used = 0;
 
-  return async (signal) => {
+  return async ({ system, user, schema, maxTokens }) => {
     const today = Math.floor(now() / 86_400_000);
     if (today !== day) [day, used] = [today, 0];
     if (used >= dailyCalls) return null;
@@ -23,17 +24,11 @@ export function createScoutRoutePolicy(env = process.env, fetchModel = fetch, no
           method: "POST",
           headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
           body: JSON.stringify({
-            messages: [
-              { role: "system", content: "Choose one route to simulate in a liquidation desk. Direct sale is always simulated. Choose direct when the absolute premium is less than 100 basis points. With a positive premium, collateral costs more in the alternative pool, so choose sale-first (buy in sale, sell in alternative). With a negative premium choose alternative-first. Return only the supplied JSON route ID." },
-              { role: "user", content: JSON.stringify(signal) },
-            ],
-            max_tokens: 36,
+            messages: [{ role: "system", content: system }, { role: "user", content: JSON.stringify(user) }],
+            max_tokens: maxTokens,
             temperature: 0,
             stream: false,
-            response_format: { type: "json_schema", json_schema: {
-              type: "object", properties: { routeId: { type: "string", enum: routeIds } },
-              required: ["routeId"], additionalProperties: false,
-            } },
+            response_format: { type: "json_schema", json_schema: schema },
           }),
           redirect: "error",
           signal: AbortSignal.timeout(6_000),
@@ -43,11 +38,28 @@ export function createScoutRoutePolicy(env = process.env, fetchModel = fetch, no
       const body = await response.json();
       const content = body.result?.response;
       const result = typeof content === "string" ? JSON.parse(content) : content;
-      if (body.success !== true || !routeIds.includes(result?.routeId)) return null;
+      if (body.success !== true || !result || typeof result !== "object") return null;
       const tokens = body.result?.usage?.completion_tokens;
-      return { routeId: result.routeId, ...(Number.isSafeInteger(tokens) && tokens >= 0 ? { outputTokens: tokens } : {}) };
+      return { result, ...(Number.isSafeInteger(tokens) && tokens >= 0 ? { outputTokens: tokens } : {}) };
     } catch {
       return null;
     }
+  };
+}
+
+export function createScoutRoutePolicy(env = process.env, fetchModel = fetch, now = Date.now, ai = createWorkersAi(env, fetchModel, now)) {
+  if (!ai) return null;
+  return async (signal) => {
+    const answer = await ai({
+      system: "Choose one route to simulate in a liquidation desk. Direct sale is always simulated. Choose direct when the absolute premium is less than 100 basis points. With a positive premium, collateral costs more in the alternative pool, so choose sale-first (buy in sale, sell in alternative). With a negative premium choose alternative-first. Return only the supplied JSON route ID.",
+      user: signal,
+      maxTokens: 36,
+      schema: {
+        type: "object", properties: { routeId: { type: "string", enum: routeIds } },
+        required: ["routeId"], additionalProperties: false,
+      },
+    });
+    if (!routeIds.includes(answer?.result.routeId)) return null;
+    return { routeId: answer.result.routeId, ...(answer.outputTokens === undefined ? {} : { outputTokens: answer.outputTokens }) };
   };
 }
