@@ -12,7 +12,8 @@ export function createBackgroundAgent({ produce, keyOf, minIntervalMs = 30_000, 
       if (running || done?.key === key || now() - lastStart < minIntervalMs) return;
       lastStart = now();
       running = (async () => produce(input))()
-        .then((value) => { done = { key, value }; }, (error) => { onError(error); })
+        // An empty answer (cap reached, invalid output) is not kept, so the same input is retried after the interval.
+        .then((value) => { if (value !== null && value !== undefined) done = { key, value }; }, (error) => { onError(error); })
         .finally(() => { running = null; });
     },
     latest: (input) => (done && done.key === keyOf(input) ? done.value : null),
@@ -20,10 +21,13 @@ export function createBackgroundAgent({ produce, keyOf, minIntervalMs = 30_000, 
   };
 }
 
-// Scout input: the liquidatable positions at one snapshot. Its key is the market binding and each position's state,
-// so a new borrow, repayment or liquidation (a new state) discards the previous ranking.
+// Scout input: the liquidatable positions at one snapshot. Its key is the market binding, each position's state, and
+// what the model sees in coarse steps (health per 1%, debt and collateral per doubling): a new event or a real move in
+// health or size discards the ranking, while interest accrual between blocks does not.
+const bits = (value) => (typeof value === "bigint" && value > 0n ? value.toString(2).length : 0);
 export const scoutInputKey = ({ binding, positions }) => JSON.stringify([binding.chainId, binding.strategyId,
-  String(binding.version), positions.map(({ borrower, key }) => `${borrower.toLowerCase()}@${key}`).sort()]);
+  String(binding.version), positions.map(({ borrower, key, healthFactorBps, debt, collateral }) =>
+    `${borrower.toLowerCase()}@${key}:${BigInt(healthFactorBps ?? 0n) / 100n}:${bits(debt)}:${bits(collateral)}`).sort()]);
 
 export const scoutSizeBps = [2500, 5000, 10000];
 export const scoutQuoteBudget = 2;
@@ -76,13 +80,13 @@ export function planCandidates({ opportunities, limit = 8, hints = [], current, 
     const opportunity = byDebt.find(({ borrower, key }) => borrower.toLowerCase() === hint.borrower.toLowerCase()
       && key === hint.state);
     if (!opportunity) continue;
+    // The full size is the largest one the scan offers (Morpho lists several, smallest first).
+    const full = opportunity.sizes.reduce((max, size) => (size.principal > max.principal ? size : max));
     if (!quoted.has(opportunity.key)) {
       quoted.add(opportunity.key);
-      const sizes = opportunity.sizes.slice(0, budget);
-      budget -= sizes.length;
-      added.push({ ...opportunity, sizes, agent: "scout" });
+      budget--;
+      added.push({ ...opportunity, sizes: [full], agent: "scout" });
     }
-    const [full] = opportunity.sizes;
     if (partialSizes && budget > 0 && scoutSizeBps.includes(hint.sizeBps) && hint.sizeBps < 10_000) {
       const principal = full.principal * BigInt(hint.sizeBps) / 10_000n;
       const sizeKey = `${opportunity.key}#${hint.sizeBps}`;

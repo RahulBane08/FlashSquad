@@ -184,3 +184,35 @@ test("an empty pool gives no Sniper signal", async () => {
     client: { readContract: async () => "0x0" } };
   assert.equal(await readPoolSignal(context), null);
 });
+
+test("Scout re-ranks after a real move in health or size, not after interest accrual", () => {
+  const positions = [{ ...position(1, 1000n), collateral: 2000n, healthFactorBps: 9_050n }];
+  const key = scoutInputKey({ binding, positions });
+  assert.equal(scoutInputKey({ binding, positions: [{ ...positions[0], debt: 1001n, healthFactorBps: 9_001n }] }), key);
+  assert.notEqual(scoutInputKey({ binding, positions: [{ ...positions[0], healthFactorBps: 8_999n }] }), key);
+  assert.notEqual(scoutInputKey({ binding, positions: [{ ...positions[0], debt: 2048n }] }), key);
+  assert.notEqual(scoutInputKey({ binding, positions: [{ ...positions[0], collateral: 1000n }] }), key);
+});
+
+test("an empty agent answer is retried after the interval instead of being kept", async () => {
+  let clock = 0;
+  const answers = [null, "ranked"];
+  const agent = createBackgroundAgent({ produce: async () => answers.shift(), keyOf: () => "same", minIntervalMs: 1_000, now: () => clock });
+  agent.observe({});
+  await agent.settled();
+  assert.equal(agent.latest({}), null);
+  agent.observe({});
+  assert.equal(answers.length, 1); // throttled
+  clock = 1_000;
+  agent.observe({});
+  await agent.settled();
+  assert.equal(agent.latest({}), "ranked");
+});
+
+test("a Scout pick outside the baseline is quoted at its full Morpho size", () => {
+  const opportunities = Array.from({ length: 9 }, (_, index) => position(index + 1, BigInt(100 - index)));
+  opportunities[8].sizes = [25n, 50n, 92n].map((principal) => ({ principal, seizedAssets: principal }));
+  const hints = scoutHints({ order: [opportunities[8].borrower], sizeBps: 10000 }, { binding, positions: opportunities });
+  const added = planCandidates({ opportunities, current: binding, hints }).slice(8);
+  assert.deepEqual(added.map(({ sizes }) => sizes.map(({ principal }) => principal)), [[92n]]);
+});
