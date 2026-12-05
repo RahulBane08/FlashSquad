@@ -106,6 +106,12 @@ function readFeeCap(config) {
   return BigInt(config.maxFeePerGasWei);
 }
 
+// RPC URLs can carry API keys, so any URL in an error is replaced before it is reported.
+function failureMessage(error) {
+  const text = error?.shortMessage ?? error?.message ?? String(error);
+  return text.replace(/\b(?:https?|wss?):\/\/\S+/gi, "<rpc-url>");
+}
+
 // Runs every funding rule; a failed rule is reported and never stops the caller's scan.
 export async function runFundingRules(rules, run, report) {
   for (const rule of rules) {
@@ -114,7 +120,7 @@ export async function runFundingRules(rules, run, report) {
       const topup = await run(rule);
       if (topup.status !== "FUNDED") report({ status: "AGENT_FUNDING", rule: label, ...topup });
     } catch (error) {
-      report({ status: "AGENT_FUNDING_FAILED", rule: label, error: error.shortMessage ?? error.message });
+      report({ status: "AGENT_FUNDING_FAILED", rule: label, error: failureMessage(error) });
     }
   }
 }

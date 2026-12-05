@@ -97,3 +97,22 @@ test("a failing funding rule is reported and later rules and the scan still run"
   assert.deepEqual(ran, ["treasury", "scout"]);
   assert.deepEqual(reports, [{ status: "AGENT_FUNDING_FAILED", rule: "treasury->executor", error: "Donor would breach its gas reserve" }]);
 });
+
+test("a funding failure with no Error object or with an RPC URL is reported without the URL", async () => {
+  const { runFundingRules } = await import("../script/agent-topup.mjs");
+  const reports = [];
+  const ran = [];
+  const rules = [{ donorRole: "treasury", recipientRole: "executor" }, { donorRole: "owner", recipientRole: "treasury" },
+    { donorRole: "scout", recipientRole: "risk" }];
+  await runFundingRules(rules, async (rule) => {
+    ran.push(rule.donorRole);
+    if (rule.donorRole === "treasury") return Promise.reject(undefined);
+    if (rule.donorRole === "owner") throw new Error("HTTP request failed. URL: https://base-sepolia.example/v2/key123?api_key=abc");
+    return { status: "FUNDED", amount: 0n };
+  }, (value) => reports.push(value));
+  assert.deepEqual(ran, ["treasury", "owner", "scout"]);
+  assert.deepEqual(reports, [
+    { status: "AGENT_FUNDING_FAILED", rule: "treasury->executor", error: "undefined" },
+    { status: "AGENT_FUNDING_FAILED", rule: "owner->treasury", error: "HTTP request failed. URL: <rpc-url>" },
+  ]);
+});
