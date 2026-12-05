@@ -14,24 +14,30 @@ const morphoAbi = parseAbi([
 ]);
 const oracleAbi = parseAbi(["function price() view returns (uint256)"]);
 
-export async function scanMorphoMarket({ client, morpho, marketId, fromBlock, block, includeSizes = false }) {
-  assert.ok(block.hash && fromBlock >= 0n && fromBlock <= block.number, "Invalid scan block range");
-  const [loanToken, collateralToken, oracle, irm, lltv] = await client.readContract({
-    address: morpho, abi: morphoAbi, functionName: "idToMarketParams", args: [marketId], blockNumber: block.number,
-  });
-  assert.notEqual(loanToken, zeroAddress, "Unknown Morpho market");
-
-  const borrowers = new Set();
+export async function discoverMorphoBorrowers({ client, morpho, marketId, fromBlock, block, known = new Map() }) {
+  const borrowers = new Map(known);
   for (let start = fromBlock; start <= block.number; start += 2_000n) {
     const end = start + 1_999n;
     const logs = await client.getLogs({
       address: morpho, event: borrowEvent, args: { id: marketId }, fromBlock: start,
       toBlock: end < block.number ? end : block.number, strict: true,
     });
-    for (const log of logs) borrowers.add(getAddress(log.args.onBehalf));
+    for (const log of logs) {
+      borrowers.set(getAddress(log.args.onBehalf), log.transactionHash ? `${log.transactionHash}:${log.logIndex}` : null);
+    }
   }
+  return borrowers;
+}
 
-  const accounts = [...borrowers];
+export async function scanMorphoMarket({ client, morpho, marketId, fromBlock, block, includeSizes = false, anchors }) {
+  assert.ok(block.hash && fromBlock >= 0n && fromBlock <= block.number, "Invalid scan block range");
+  const [loanToken, collateralToken, oracle, irm, lltv] = await client.readContract({
+    address: morpho, abi: morphoAbi, functionName: "idToMarketParams", args: [marketId], blockNumber: block.number,
+  });
+  assert.notEqual(loanToken, zeroAddress, "Unknown Morpho market");
+
+  const borrowerMap = anchors ?? await discoverMorphoBorrowers({ client, morpho, marketId, fromBlock, block });
+  const accounts = [...borrowerMap.keys()];
   const positions = [];
   for (let offset = 0; offset < accounts.length; offset += 20) {
     const batch = accounts.slice(offset, offset + 20);

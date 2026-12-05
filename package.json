@@ -9,7 +9,8 @@
     "verify:receipt": "node script/verify-receipt.mjs",
     "scout:testnet": "node script/scout-testnet.mjs",
     "scout:morpho": "node script/scout-morpho.mjs",
-    "scout:aave": "node script/scout-aave.mjs"
+    "scout:aave": "node script/scout-aave.mjs",
+    "worker:morpho": "node script/morpho-worker.mjs"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",
