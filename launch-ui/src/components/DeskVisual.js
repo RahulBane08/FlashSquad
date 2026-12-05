@@ -57,7 +57,7 @@ const Idle = ({ desk }) => (
       <div className="font-display font-bold uppercase text-3xl leading-none">{desk?.last_scan ? "Market scan" : "Waiting for a capture"}</div>
       <p className="mt-2 text-sm text-[var(--ink-2)] max-w-md">
         {desk?.last_scan ? `Last scan ${clock(desk.last_scan.ts)} UTC · ${desk.last_scan.message}` :
-          "No worker scan is available. The desk continues checking Base Sepolia for confirmed settlements."}
+          "No worker scan is available. The desk is checking for confirmed settlements."}
       </p>
     </div>
   </div>

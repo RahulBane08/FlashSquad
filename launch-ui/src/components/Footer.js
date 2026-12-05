@@ -10,11 +10,10 @@ export const Footer = ({ config }) => (
         <div className="md:col-span-7">
           <div className="label mb-4">Data source</div>
           <p className="text-base md:text-lg leading-relaxed max-w-xl">
-            The live desk reads safe Base Sepolia receipts and wallet balances. Illustrative replay uses a separate example dataset.
+            Settlements and wallet balances are verified on-chain. Illustrative replay uses a separate example dataset.
           </p>
         </div>
         <div className="md:col-span-5 font-mono text-xs space-y-2 text-[var(--ink-2)]">
-          <div className="flex justify-between gap-4"><span>Chain</span><span className="text-[var(--ink)]">{config?.chain || "Base Sepolia"}</span></div>
           <div className="flex justify-between gap-4"><span>Executor contract</span><span className="text-[var(--ink)]">{short(config?.contract?.address)}</span></div>
           <div className="flex justify-between gap-4"><span>LP rebate pools</span><span className="text-[var(--ink)]">{config?.rebate_pool_count ?? short(config?.lp_pool?.address)}</span></div>
           <div className="flex justify-between gap-4"><span>Governance</span><span className="text-[var(--ink)]">ParticleCS</span></div>

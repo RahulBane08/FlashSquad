@@ -147,7 +147,7 @@ export const CaptureDrawer = ({ id, capture, onClose, onReplay, explorer }) => {
         <SheetDescription className="font-display font-black uppercase text-4xl leading-none mt-3 text-[var(--ink)]">
           {c ? `${c.protocol} · ${c.market}` : "Loading capture…"}
         </SheetDescription>
-        {c && <div className="label mt-2">{c.chain} · {c.detected_at ? "detected" : "settled"} {clock(c.detected_at ?? c.settled_at)} UTC</div>}
+        {c && <div className="label mt-2">{c.detected_at ? "Detected" : "Settled"} {clock(c.detected_at ?? c.settled_at)} UTC</div>}
         {c && <Body c={c} explorer={explorer} onReplay={onReplay} />}
       </SheetContent>
     </Sheet>

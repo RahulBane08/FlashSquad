@@ -8,7 +8,8 @@ const recentLimit = 40;
 function captureView(record) {
   const { amounts, loan, collateral, id, protocol, timestamp, winner, block, hash } = record;
   const token = displayToken(loan);
-  const market = `${collateral.symbol}/${token}`;
+  const collateralToken = displayToken(collateral);
+  const market = `${collateralToken}/${token}`;
   const steps = record.plan?.steps ?? record.swaps;
   const route = steps === 1 ? "liquidation_only" : steps > 1 ? "combined" : null;
   const routeDescription = record.plan ? `The Risk-approved plan contained ${steps} Uniswap v4 swap ${steps === 1 ? "leg" : "legs"}.`
@@ -26,7 +27,7 @@ function captureView(record) {
   ].map((entry) => ({ ...entry, ts: timestamp, source: "seeded", capture_id: id }));
   return {
     id, source: "seeded", status: "confirmed", chain, protocol, market, settled_at: timestamp,
-    borrower: { address: record.borrower }, collateral: { token: collateral.symbol },
+    borrower: { address: record.borrower }, collateral: { token: collateralToken },
     debt: { amount: format(amounts.debt, loan), token },
     selected_route: route,
     selection_reason: routeDescription,

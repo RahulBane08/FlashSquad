@@ -35,8 +35,8 @@ function App() {
     <div className="desk-source-status" data-testid="desk-source-status" role="status">
         {replayMode ? "Illustrative replay · Example figures and placeholder receipts" : (
           <>
-            <span>Base Sepolia · {disconnected ? "connection lost" :
-              { current: "verified at safe block", catching_up: "indexing receipts", stale: "last verified snapshot", unavailable: "RPC unavailable" }[sources?.chain] || "connecting"}
+            <span>{disconnected ? "Chain connection lost" :
+              { current: "Verified at safe block", catching_up: "Indexing receipts", stale: "Last verified snapshot", unavailable: "RPC unavailable" }[sources?.chain] || "Connecting"}
               {sources?.indexed_to && ` ${Number(sources.indexed_to).toLocaleString("en-US")}`}
               {sources?.chain_updated_at && (disconnected || sources.chain === "stale") &&
                 ` · last checked ${new Date(sources.chain_updated_at).toISOString().slice(11, 19)} UTC`}
@@ -53,7 +53,7 @@ function App() {
     <div className="grain min-h-screen" data-testid="app-root">
       <Nav mode={replayMode ? "recorded" : "live"} />
       <main>
-        <Hero desk={desk} replay={replay} config={config} sourceStatus={sourceStatus} />
+        <Hero desk={desk} replay={replay} sourceStatus={sourceStatus} />
         <Marquee />
         <Feed activity={activity} agents={config?.agents} onOpen={setOpenId} />
         <Captures captures={captures} onOpen={setOpenId} />

@@ -27,7 +27,7 @@ export const Captures = ({ captures, onOpen }) => (
   <section id="captures" className="relative py-24 md:py-36 border-t border-[var(--line)]" data-testid="captures-section">
     <div className="max-w-[1440px] mx-auto px-5 md:px-10">
       <SectionHead index="03" kicker="Captures" title={<>Open one<br />capture</>}>
-        Open a capture to inspect the settlement, payout and available route evidence. Seeded testnet captures are labeled.
+        Open a capture to inspect the settlement, payout and available route evidence.
       </SectionHead>
       <div className="border-t border-[var(--line)]">
         <div className="hidden xl:grid grid-cols-[110px_130px_1fr_90px_150px_160px_110px_24px] gap-x-4 px-6 py-3 label">

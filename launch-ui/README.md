@@ -13,7 +13,7 @@ Open `http://127.0.0.1:4319/` for the Base Sepolia desk. Open `/?view=replay` fo
 
 The Node service serves the site and cached JSON on the same origin. One background refresh checks the safe Base Sepolia head about every 15 seconds and reads wallet balances no more than once per 90 seconds unless a new payout asset appears. Requests serve the last serialized snapshot and support conditional GETs. The service uses a second public RPC on failure and backs off to at most one refresh per minute while both are unavailable. The browser requests one snapshot every 15 seconds while the tab is visible. Opening a live capture uses the loaded snapshot.
 
-The index persists its safe block and block hash, and checks the hash before advancing. It scans at most four 1,500-block ranges per refresh. A missing or old index can take several cycles to catch up. The ledger groups payouts by token contract and keeps the executor's cost reserve separate from earnings. Network fees include execution, L1 data, and operator fees when all three are available.
+The index persists its safe block and block hash, and checks the hash before advancing. It scans at most four 1,500-block ranges per refresh. A missing or old index can take several cycles to catch up. The ledger groups payouts by token contract and keeps the executor's cost reserve separate from earnings. The desk displays the Morpho fixture assets as `mUSDC` and `mcbBTC`, distinct from Aave's USDC and WETH. Network fees include execution, L1 data, and operator fees when all three are available.
 
 ## Runtime settings
 

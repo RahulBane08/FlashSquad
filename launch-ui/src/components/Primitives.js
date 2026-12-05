@@ -15,7 +15,7 @@ export const Reveal = ({ children, delay = 0, className = "", y = 28 }) => (
 export const SourceBadge = ({ source, testid }) => {
   const map = {
     recorded: { t: "Recorded", c: "text-amber-300 border-amber-300/40" },
-    seeded: { t: "Seeded testnet", c: "text-cyan-300 border-cyan-300/40" },
+    seeded: { t: "Seeded", c: "text-cyan-300 border-cyan-300/40" },
     live: { t: "Live", c: "text-emerald-300 border-emerald-300/40" },
   };
   const m = map[source] || map.recorded;

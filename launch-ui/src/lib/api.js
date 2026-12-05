@@ -41,7 +41,7 @@ export const captureLabel = (id) => {
 
 export const isPlaceholder = (v) => !v || String(v).includes("PLACEHOLDER");
 
-export const SOURCE_LABEL = { recorded: "Recorded replay", seeded: "Seeded testnet", live: "Live · Base Sepolia" };
+export const SOURCE_LABEL = { recorded: "Recorded replay", seeded: "Seeded", live: "Live · Base Sepolia" };
 
 export const AGENT_COLOR = {
   scout: "var(--scout)",

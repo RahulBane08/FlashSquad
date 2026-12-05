@@ -17,7 +17,7 @@ const MaskedLine = ({ text, i }) => (
   </span>
 );
 
-export const Hero = ({ desk, replay, config, sourceStatus }) => {
+export const Hero = ({ desk, replay, sourceStatus }) => {
   const ref = useRef(null);
   const { scrollYProgress } = useScroll({ target: ref, offset: ["start start", "end start"] });
   const imgY = useTransform(scrollYProgress, [0, 1], ["0%", "18%"]);
@@ -43,7 +43,6 @@ export const Hero = ({ desk, replay, config, sourceStatus }) => {
       <div className="relative max-w-[1440px] mx-auto px-5 md:px-10">
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.15, duration: 0.8 }} className="label flex flex-wrap gap-x-4 gap-y-2 mb-8">
           <span className="text-[var(--ignite)]">● Pad 01</span>
-          <span>{config?.chain || "Base Sepolia"}</span>
           <span>Uniswap v4 flash accounting</span>
         </motion.div>
         <h1 className="font-display font-black uppercase leading-[0.86] tracking-tight text-[15vw] sm:text-7xl md:text-8xl lg:text-[9.5rem]" data-testid="hero-headline">

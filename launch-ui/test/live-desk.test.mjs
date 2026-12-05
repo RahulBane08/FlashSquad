@@ -173,3 +173,13 @@ test("shows signed minimum and complete fee alongside the cost reserve", () => {
   assert.equal(view.ledger.network_fee_eth, settlement.executor.network_fee_eth);
   assert.equal(settlement.executor.cost_reserve.amount, "0.1");
 });
+
+test("gives Morpho fixture assets distinct, concise display labels", () => {
+  const record = capture(rawLog(first), { tokenAddress: "0x4ad57a5253b95c38a3f1f37d1224f6faa3bfc58f" });
+  record.collateral = { address: "0x3903f9044376358fb5a7f67681a21e95ba894032", symbol: "DEMO_CBTC", decimals: 18 };
+  const regular = capture(rawLog(first + 1n));
+  const view = buildDeskSnapshot([record, regular], {}, empty, {});
+  assert.equal(view.captures[1].market, "mcbBTC/mUSDC");
+  assert.equal(view.captures[1].surplus.token, "mUSDC");
+  assert.deepEqual(Object.keys(view.ledger.lp.rebates).sort(), ["USDC", "mUSDC"]);
+});

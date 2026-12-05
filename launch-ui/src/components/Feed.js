@@ -2,7 +2,7 @@ import { useState } from "react";
 import { motion } from "framer-motion";
 import { ArrowUpRight } from "lucide-react";
 import { captureLabel, AGENT_COLOR, clock, day } from "../lib/api";
-import { Reveal, SectionHead, SourceBadge } from "./Primitives";
+import { Reveal, SectionHead } from "./Primitives";
 
 const FILTERS = ["all", "scout", "sniper", "risk", "executor", "split"];
 
@@ -34,7 +34,6 @@ const Row = ({ e, onOpen }) => (
       {e.message}
     </span>
     <span className="col-span-2 sm:col-span-1 flex items-center gap-2 sm:justify-end">
-      {e.source === "seeded" && <SourceBadge source="seeded" />}
       {e.capture_id && (
         <button
           onClick={() => onOpen(e.capture_id)}

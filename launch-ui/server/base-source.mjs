@@ -27,8 +27,11 @@ export const agentList = [
   { id: "risk", name: "Risk", ens: "risk.flashsquad.eth", role: "Reviews the route and signs the governed plan." },
   { id: "executor", name: "Executor", ens: "exec.flashsquad.eth", role: "Submits the plan and confirms the transaction." },
 ];
-const demoToken = "0x4ad57a5253b95c38a3f1f37d1224f6faa3bfc58f";
-const label = (details) => details.address === demoToken ? "demo USDC" : details.symbol;
+const tokenAliases = {
+  "0x4ad57a5253b95c38a3f1f37d1224f6faa3bfc58f": "mUSDC",
+  "0x3903f9044376358fb5a7f67681a21e95ba894032": "mcbBTC",
+};
+const label = (details) => tokenAliases[details.address] ?? details.symbol;
 const iso = (seconds) => new Date(Number(seconds) * 1000).toISOString();
 const eventLogs = (receipt, address, event) => parseEventLogs({
   abi: [event], logs: receipt.logs.filter((log) => log.address.toLowerCase() === address.toLowerCase()), strict: true,
