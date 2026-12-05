@@ -15,6 +15,7 @@
     "worker:aave": "node script/lending-worker.mjs",
     "strategy:split": "node script/strategy-split.mjs",
     "economics:window": "node script/operating-economics.mjs",
+    "economics:morpho": "node script/morpho-cohort.mjs",
     "agents:topup": "node script/agent-topup.mjs"
   },
   "dependencies": {
