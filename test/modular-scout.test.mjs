@@ -33,6 +33,28 @@ test("enabled inference changes the simulation shortlist and keeps the direct co
   assert.equal(requested, 1);
 });
 
+test("the daily AI cap falls back to rules and resets at the next UTC day", async () => {
+  let requested = 0;
+  let clock = Date.UTC(2026, 11, 5, 23, 59);
+  const choose = createScoutRoutePolicy({
+    FLASHSQUAD_SCOUT_AI: "1", CLOUDFLARE_ACCOUNT_ID: "a".repeat(32), CLOUDFLARE_API_TOKEN: "dummy",
+    FLASHSQUAD_SCOUT_AI_DAILY_CALLS: "2",
+  }, async () => {
+    requested++;
+    return Response.json({ success: true, result: { response: { routeId: "direct" } } });
+  }, () => clock);
+  const routes = async () => (await choose({}))?.routeId ?? null;
+  assert.deepEqual([await routes(), await routes(), await routes()], ["direct", "direct", null]);
+  assert.equal(requested, 2);
+  clock += 60_000;
+  assert.equal(await routes(), "direct");
+  assert.equal(requested, 3);
+  assert.throws(() => createScoutRoutePolicy({
+    FLASHSQUAD_SCOUT_AI: "1", CLOUDFLARE_ACCOUNT_ID: "a".repeat(32), CLOUDFLARE_API_TOKEN: "dummy",
+    FLASHSQUAD_SCOUT_AI_DAILY_CALLS: "lots",
+  }), /whole number/);
+});
+
 test("invalid model route falls back to all approved simulations", async () => {
   const events = [];
   const choose = createScoutRoutePolicy({
