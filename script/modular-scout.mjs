@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { ContractFunctionRevertedError, encodeAbiParameters, isAddressEqual, keccak256, parseAbi, parseAbiParameters, zeroAddress } from "viem";
+import { selectLiquidationRoute } from "./liquidation-selector.mjs";
+import { routeIds } from "./scout-route-policy.mjs";
+
+const pool = "(address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks)";
+const policyTuple = `(address adapter,address loan,address collateral,${pool} rebatePool,(uint16 lpBps,uint16 agentsBps,uint16 treasuryBps) split,uint64 version,bool enabled)`;
+export const modularAbi = parseAbi([
+  `function strategy(bytes32 id) view returns (${policyTuple})`,
+  "function governedAccount() view returns (address)",
+  "function manager() view returns (address)",
+  "function approvedPools(bytes32,bytes32) view returns (bool)",
+  `function executePlan((bytes32 strategyId,uint64 version,address borrower,uint256 liquidationAmount,uint256 minCollateral,uint256 principal,uint256 costReserve,uint256 minNetSurplus,uint256 deadline,(${pool} pool,bool zeroForOne,uint256 amountIn,uint256 minOut,uint160 priceLimit)[] steps) plan) returns ((uint256 collateral,uint256 debt,uint256 netSurplus,uint256 donation))`,
+  "error StalePolicy(uint64 planned,uint64 current)",
+  "error InvalidPlan()",
+  "error InvalidFill()",
+  "error BelowMinimumSurplus()",
+  "error ResidualBalance(address token)",
+]);
+const adapterAbi = parseAbi(["function lender() view returns (address)", "function marketId() view returns (bytes32)"]);
+const vaultAbi = parseAbi([
+  "function asset() view returns (address)",
+  "function previewRedeem(uint256 shares) view returns (uint256)",
+]);
+const managerAbi = parseAbi(["function extsload(bytes32 slot) view returns (bytes32)"]);
+const keyTypes = parseAbiParameters("address,address,uint24,int24,address");
+const poolSlot = parseAbiParameters("bytes32,uint256");
+
+const idOf = (key) => keccak256(encodeAbiParameters(keyTypes, [key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks]));
+const revertName = (error) => error.walk?.((cause) => cause instanceof ContractFunctionRevertedError)?.data?.errorName;
+
+export async function loadModularMarket({ client, executor, strategyId, morpho, marketId, salePool, alternativePool, block, marketCollateral }) {
+  const read = (functionName, args) => client.readContract({
+    address: executor, abi: modularAbi, functionName, args, blockNumber: block.number,
+  });
+  const [strategy, account, manager] = await Promise.all([read("strategy", [strategyId]), read("governedAccount"), read("manager")]);
+  assert.ok(strategy.enabled, "Strategy is disabled");
+  const adapter = (functionName) => client.readContract({
+    address: strategy.adapter, abi: adapterAbi, functionName, blockNumber: block.number,
+  });
+  const keys = [salePool, alternativePool];
+  for (const key of keys) {
+    assert.ok(isAddressEqual(key.hooks, zeroAddress), "Scout requires hookless pools");
+    assert.ok([key.currency0, key.currency1].some((token) => isAddressEqual(token, strategy.loan))
+      && [key.currency0, key.currency1].some((token) => isAddressEqual(token, strategy.collateral)),
+    "Scout pools must match the strategy token pair");
+  }
+  const ids = keys.map(idOf);
+  assert.notEqual(ids[0], ids[1], "Scout requires distinct pools");
+  const [lender, market, ...approved] = await Promise.all([
+    adapter("lender"), adapter("marketId"), ...ids.map((id) => read("approvedPools", [strategyId, id])),
+  ]);
+  assert.ok(isAddressEqual(lender, morpho) && market.toLowerCase() === marketId.toLowerCase(), "Strategy targets another Morpho market");
+  assert.ok(approved.every(Boolean), "Scout pool is outside the strategy");
+  const vault = marketCollateral && !isAddressEqual(marketCollateral, strategy.collateral) ? marketCollateral : null;
+  if (vault) {
+    const asset = await client.readContract({ address: vault, abi: vaultAbi, functionName: "asset", blockNumber: block.number });
+    assert.ok(isAddressEqual(asset, strategy.collateral), "Vault underlying differs from the strategy collateral");
+  }
+  return { client, executor, account, manager, strategyId, version: strategy.version, keys, ids, block, vault,
+    loanFirst: isAddressEqual(salePool.currency0, strategy.loan) };
+}
+
+export function simulateModularPlan({ client, executor, account }, plan, blockNumber) {
+  return client.simulateContract({
+    address: executor, account, abi: modularAbi, functionName: "executePlan", args: [plan], blockNumber,
+  });
+}
+
+export async function selectModularSearch(context, chooseRoute) {
+  const defaults = { source: "rules", routes: routeIds };
+  if (!chooseRoute) return defaults;
+  const { client, manager, ids, block, loanFirst } = context;
+  // v4-core StateLibrary maps the pool state at keccak256(abi.encode(poolId, uint256(6))).
+  const prices = await Promise.all(ids.map(async (id) => {
+    const slot = keccak256(encodeAbiParameters(poolSlot, [id, 6n]));
+    const data = await client.readContract({
+      address: manager, abi: managerAbi, functionName: "extsload", args: [slot], blockNumber: block.number,
+    });
+    const sqrt = BigInt(data) & ((1n << 160n) - 1n);
+    return sqrt * sqrt;
+  }));
+  const [sale, alternative] = loanFirst ? prices.slice().reverse() : prices;
+  if (sale === 0n || alternative === 0n) return defaults;
+  const premiumBps = (alternative - sale) * 10_000n / sale;
+  const choice = await chooseRoute({ alternativeCollateralPremiumBps: premiumBps.toString() });
+  if (!routeIds.includes(choice?.routeId)) return defaults;
+  return { source: "workers-ai", ...choice, premiumBps, routes: choice.routeId === "direct" ? ["direct"] : ["direct", choice.routeId] };
+}
+
+export async function quoteModularSize(context, { borrower, seizedAssets, principal }, costs, search) {
+  const { keys: [sale, alternative], loanFirst, strategyId, version, block } = context;
+  const minCollateral = context.vault ? await context.client.readContract({
+    address: context.vault, abi: vaultAbi, functionName: "previewRedeem", args: [seizedAssets], blockNumber: block.number,
+  }) : seizedAssets;
+  if (minCollateral === 0n) return { mode: "SKIP", reason: "NO_REDEEMABLE_COLLATERAL" };
+  const step = (pool, zeroForOne, amountIn) => ({ pool, zeroForOne, amountIn, minOut: 1n, priceLimit: 0n });
+  const routes = search.routes.map((id) => {
+    const direct = id === "direct";
+    const buy = id === "sale-first" ? sale : alternative;
+    const sell = id === "sale-first" ? alternative : sale;
+    return {
+      strategyId, version, borrower, liquidationAmount: seizedAssets, minCollateral,
+      principal: principal + (principal * (costs.loanBufferBps ?? 0n) + 9_999n) / 10_000n,
+      costReserve: direct ? costs.baseCost : costs.combinedCost, minNetSurplus: 1n,
+      deadline: block.timestamp + costs.deadlineSeconds,
+      steps: [step(sale, !loanFirst, 0n), ...(!direct ? [step(buy, loanFirst, costs.arbInput), step(sell, !loanFirst, 0n)] : [])],
+    };
+  });
+  const quotes = await Promise.all(routes.map(async (route) => {
+    try {
+      const { result } = await simulateModularPlan(context, route, block.number);
+      assert.equal(result.debt, principal, "Modular repayment differs from the same-block Morpho estimate");
+      return { route, debt: result.debt, cost: route.costReserve, state: block.hash,
+        proceeds: result.netSurplus + result.debt + route.costReserve };
+    } catch (error) {
+      if (["BelowMinimumSurplus", "InvalidFill"].includes(revertName(error))) return null;
+      throw error;
+    }
+  }));
+  const { route, ...decision } = selectLiquidationRoute(quotes[0], quotes.slice(1), costs.minimumNet);
+  if (!route) return decision;
+  return { ...decision, trade: { ...route, minNetSurplus: decision.minimumProceeds - principal - route.costReserve } };
+}
+
+export async function reviewModularPlan(context, trade) {
+  const { client } = context;
+  const scoutBlock = await client.getBlock({ blockNumber: context.block.number });
+  assert.equal(scoutBlock.hash, context.block.hash, "Scout snapshot changed");
+  const block = await client.getBlock({ blockTag: "latest" });
+  const state = { blockNumber: block.number, blockHash: block.hash };
+  if (block.timestamp >= trade.deadline) return { ...state, status: "REJECTED", reason: "EXPIRED" };
+  try {
+    const { result } = await simulateModularPlan(context, trade, block.number);
+    const pinned = await client.getBlock({ blockNumber: block.number });
+    assert.equal(pinned.hash, block.hash, "Risk snapshot changed");
+    assert.ok(result.netSurplus >= trade.minNetSurplus, "Simulation did not meet the signed surplus floor");
+    return { ...state, status: "SIMULATED", netSurplus: result.netSurplus };
+  } catch (error) {
+    const name = revertName(error);
+    if (!name) throw error;
+    return { ...state, status: "REJECTED", reason: name };
+  }
+}

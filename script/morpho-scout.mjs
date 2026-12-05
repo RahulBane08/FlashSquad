@@ -64,5 +64,5 @@ export async function scanMorphoMarket({ client, morpho, marketId, fromBlock, bl
 
   const canonical = await client.getBlock({ blockNumber: block.number });
   assert.equal(canonical.hash, block.hash, "Morpho snapshot changed during scan");
-  return { marketId, fromBlock, blockNumber: block.number, blockHash: block.hash, discovered: accounts.length, positions };
+  return { marketId, collateralToken, fromBlock, blockNumber: block.number, blockHash: block.hash, discovered: accounts.length, positions };
 }

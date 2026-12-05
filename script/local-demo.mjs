@@ -17,7 +17,10 @@ import {
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { baseSepolia, foundry, sepolia } from "viem/chains";
 import { DEFAULT_SURPLUS_SPLIT } from "./replay-policy.mjs";
-import { selectLiquidationRoute } from "./liquidation-selector.mjs";
+import { loadModularMarket, quoteModularSize, reviewModularPlan, selectModularSearch } from "./modular-scout.mjs";
+import { signReviewedModularPlan } from "./modular-governance.mjs";
+import { createScoutRoutePolicy } from "./scout-route-policy.mjs";
+import { scanMorphoMarket } from "./morpho-scout.mjs";
 import { compareFixtureLiquidation } from "./liquidation-scout.mjs";
 import { resolveAgentDirectory } from "./ens-directory.mjs";
 
@@ -32,6 +35,13 @@ assert.ok(network === "local" || networkConfig, "Invalid demo network");
 const publicDemo = Boolean(networkConfig);
 const chain = networkConfig?.chain ?? foundry;
 const modular = process.env.DEMO_STRATEGY === "modular";
+const morphoArtifactFile = process.env.FLASHSQUAD_MORPHO_ARTIFACT;
+const oracleArtifactFile = process.env.FLASHSQUAD_ORACLE_ARTIFACT;
+const actualMorpho = Boolean(morphoArtifactFile || oracleArtifactFile);
+if (actualMorpho) {
+  assert.ok(modular && !publicDemo && morphoArtifactFile && oracleArtifactFile,
+    "The official Morpho fixture requires both artifacts and the local modular demo");
+}
 const liquidationDemo = publicDemo || modular || process.env.DEMO_STRATEGY === "liquidation";
 const skewLiquidation = liquidationDemo && process.env.DEMO_LIQUIDATION_SKEW === "1";
 const hopCount = Number(process.env.DEMO_HOPS ?? "2");
@@ -253,9 +263,14 @@ async function demo(client, url) {
     scout: keys.scout.address, risk: keys.risk.address, executor: keys.executor.address, treasury: keys.treasury.address,
   };
   const executorArtifact = modularArtifact ?? compiled(liquidationDemo ? "FlashLiquidationExecutor" : "FlashArbExecutor");
-  const lenderArtifact = liquidationDemo ? compiled("FixtureLender") : null;
-  const lender = lenderArtifact ? await deploy(lenderArtifact, [base, weth, keys.owner.address]) : null;
-  const market = { loanToken: base, collateralToken: weth, oracle: zeroAddress, irm: zeroAddress, lltv: 0n };
+  const lenderArtifact = actualMorpho ? JSON.parse(readFileSync(morphoArtifactFile, "utf8"))
+    : liquidationDemo ? compiled("FixtureLender") : null;
+  const lender = lenderArtifact ? await deploy(lenderArtifact, actualMorpho ? [keys.owner.address] : [base, weth, keys.owner.address]) : null;
+  const oracleArtifact = actualMorpho ? JSON.parse(readFileSync(oracleArtifactFile, "utf8")) : null;
+  const oracle = oracleArtifact ? await deploy(oracleArtifact) : zeroAddress;
+  const market = { loanToken: base, collateralToken: weth, oracle, irm: zeroAddress, lltv: actualMorpho ? parseEther("0.8") : 0n };
+  const marketId = keccak256(encodeAbiParameters(parseAbiParameters("address,address,address,address,uint256"),
+    [market.loanToken, market.collateralToken, market.oracle, market.irm, market.lltv]));
   const executor = await deploy(executorArtifact, modular ? [manager, governedAccount, recipients]
     : liquidationDemo ? [manager, lender, governedAccount, market, recipients, surplusSplit]
       : [manager, governedAccount, base, weth, recipients, surplusSplit, extraPools]);
@@ -365,10 +380,27 @@ async function demo(client, url) {
 
   if (liquidationDemo) {
     const borrower = keys.recovery.address;
-    const principal = parseEther("1000");
-    const seizedAssets = parseEther("1200");
-    await send(owner, weth, fixtureArtifact.abi, "approve", [lender, seizedAssets]);
-    await send(owner, lender, lenderArtifact.abi, "seed", [borrower, principal, seizedAssets]);
+    const seededDebt = parseEther(actualMorpho ? "900" : "1000");
+    const seededCollateral = parseEther("1200");
+    let scanFrom;
+    if (actualMorpho) {
+      await send(owner, lender, lenderArtifact.abi, "enableIrm", [zeroAddress]);
+      await send(owner, lender, lenderArtifact.abi, "enableLltv", [market.lltv]);
+      const created = await send(owner, lender, lenderArtifact.abi, "createMarket", [market]);
+      scanFrom = created.blockNumber;
+      const supply = parseEther("10000");
+      await send(owner, base, fixtureArtifact.abi, "approve", [lender, supply]);
+      await send(owner, lender, lenderArtifact.abi, "supply", [market, supply, 0n, keys.owner.address, "0x"]);
+      await send(owner, weth, fixtureArtifact.abi, "approve", [lender, seededCollateral]);
+      await send(owner, lender, lenderArtifact.abi, "supplyCollateral", [market, seededCollateral, borrower, "0x"]);
+      await send(wallet(keys.recovery), lender, lenderArtifact.abi, "borrow", [market, seededDebt, 0n, borrower, borrower]);
+      await send(owner, oracle, oracleArtifact.abi, "setPrice", [8n * 10n ** 35n]);
+    } else {
+      await send(owner, weth, fixtureArtifact.abi, "approve", [lender, seededCollateral]);
+      await send(owner, lender, lenderArtifact.abi, "seed", [borrower, seededDebt, seededCollateral]);
+    }
+    const principal = seededDebt;
+    const seizedAssets = seededCollateral;
     if (skewLiquidation) {
       await send(owner, swapRouter, swapArtifact.abi, "swap", [
         poolB, { zeroForOne: baseFirst, amountSpecified: -skewAmount,
@@ -400,9 +432,18 @@ async function demo(client, url) {
       });
       const before = await policy();
       const block = await client.getBlock();
+      const fixtureSize = { borrower, principal, seizedAssets };
+      const scan = actualMorpho ? await scanMorphoMarket({
+        client, morpho: lender, marketId, fromBlock: scanFrom, block, includeSizes: true,
+      }) : null;
+      const sizes = scan ? scan.positions.flatMap((position) =>
+        (position.sizes ?? []).map((size) => ({ ...size, borrower: position.borrower }))) : [fixtureSize];
+      assert.ok(sizes.length > 0, "No liquidatable Morpho position discovered");
+      const initialSize = sizes[0];
       const plan = {
-        strategyId, version: before.version, borrower, liquidationAmount: seizedAssets, minCollateral: seizedAssets,
-        principal, costReserve: parseEther("10"), minNetSurplus: parseEther("10"), deadline: block.timestamp + 900n,
+        strategyId, version: before.version, borrower: initialSize.borrower,
+        liquidationAmount: initialSize.seizedAssets, minCollateral: initialSize.seizedAssets,
+        principal: initialSize.principal, costReserve: parseEther("10"), minNetSurplus: parseEther("10"), deadline: block.timestamp + 900n,
         steps: [{ pool: poolA, zeroForOne: !baseFirst, amountIn: 0n, minOut: 1n, priceLimit: 0n }],
       };
       const stale = await requestFor(keys.risk, "executePlan", [plan]);
@@ -423,29 +464,35 @@ async function demo(client, url) {
       const staleTx = await tradeGuard.requestAndApproveExecution(stale, { from: keys.executor.address, gas: 2_300_000n });
       await assert.rejects(tradeGuard.waitForTransactionAndAssertInner(staleTx, { abi: executorArtifact.abi }),
         (error) => error instanceof InnerTransactionFailedError && error.errorName === "StalePolicy");
-      assert.equal(await client.readContract({ address: lender, abi: lenderArtifact.abi, functionName: "debt" }), principal);
+      if (!actualMorpho) {
+        assert.equal(await client.readContract({ address: lender, abi: lenderArtifact.abi, functionName: "debt" }), principal);
+      }
 
       const quoteBlock = await client.getBlock();
-      const baseline = { ...plan, version: current.version, deadline: quoteBlock.timestamp + 900n };
-      const choices = [baseline, ...[false, true].map((reverse) => ({
-        ...baseline, costReserve: parseEther("12"),
-        steps: [...baseline.steps,
-          { pool: reverse ? poolA : poolB, zeroForOne: baseFirst, amountIn: parseEther("100"), minOut: 1n, priceLimit: 0n },
-          { pool: reverse ? poolB : poolA, zeroForOne: !baseFirst, amountIn: 0n, minOut: 1n, priceLimit: 0n },
-        ],
-      }))];
-      const quotes = await Promise.all(choices.map(async (choice) => {
-        const { result } = await simulate(choice, quoteBlock.number);
-        return {
-          route: choice, state: quoteBlock.hash, debt: result.debt, cost: choice.costReserve,
-          proceeds: result.netSurplus + result.debt + choice.costReserve,
-        };
-      }));
-      const reviewed = selectLiquidationRoute(quotes[0], quotes.slice(1), parseEther("10"));
+      const context = await loadModularMarket({
+        client, executor, strategyId, morpho: lender, marketId, salePool: poolA, alternativePool: poolB, block: quoteBlock,
+      });
+      const search = await selectModularSearch(context, createScoutRoutePolicy());
+      const costs = { minimumNet: parseEther("10"), baseCost: parseEther("10"), combinedCost: parseEther("12"),
+        arbInput: parseEther("100"), deadlineSeconds: publicDemo ? 900n : 120n };
+      let reviewed;
+      for (const size of sizes) {
+        const candidate = await quoteModularSize(context, size, costs, search);
+        if (candidate.trade && (!reviewed || candidate.expectedNet > reviewed.expectedNet)) reviewed = candidate;
+      }
+      assert.ok(reviewed, "No route cleared the surplus floor");
+      const lenderBalance = await client.readContract({
+        address: base, abi: fixtureArtifact.abi, functionName: "balanceOf", args: [lender],
+      });
       assert.equal(reviewed.mode, skewLiquidation ? "LIQUIDATION_PLUS_ARB" : "LIQUIDATION_ALONE");
-      const trade = { ...reviewed.route, minNetSurplus: reviewed.minimumProceeds - principal - reviewed.route.costReserve };
-      const { result: simulated } = await simulate(trade);
-      const request = await requestFor(keys.risk, "executePlan", [trade]);
+      const veto = await reviewModularPlan(context, { ...reviewed.trade, minNetSurplus: parseEther("500") });
+      assert.equal(veto.status, "REJECTED");
+      assert.equal(veto.reason, "BelowMinimumSurplus");
+      const { review, envelope: request } = await signReviewedModularPlan({
+        context, trade: reviewed.trade, chain, riskWallet: wallet(keys.risk),
+      });
+      assert.equal(review.status, "SIMULATED");
+      assert.ok(request);
       const blocked = await rejectBeforeSettlement(keys.scout, request, "NoPermission");
       const sent = await tradeGuard.requestAndApproveExecution(request, { from: keys.executor.address, gas: 2_300_000n });
       const receipt = await tradeGuard.waitForTransactionAndAssertInner(sent);
@@ -454,7 +501,7 @@ async function demo(client, url) {
         eventName: "PlanSettled",
       });
       const payout = settled.args;
-      assert.equal(payout.netSurplus, simulated.netSurplus);
+      assert.equal(payout.netSurplus, review.netSurplus);
       assert.equal(payout.donation, payout.netSurplus * BigInt(lpBps) / 10_000n);
       assert.equal(payout.eachAgent, payout.netSurplus * BigInt(agentsBps) / 30_000n);
       assert.equal(payout.donation + 3n * payout.eachAgent + payout.treasuryPayout, payout.netSurplus);
@@ -465,10 +512,12 @@ async function demo(client, url) {
         balance(executor, base), balance(executor, weth), balance(adapter, base), balance(adapter, weth),
         balance(lender, base), balance(recipients.scout, base), balance(recipients.risk, base),
         balance(recipients.executor, base), balance(recipients.treasury, base),
-      ]), [0n, 0n, 0n, 0n, principal, payout.eachAgent, payout.eachAgent,
+      ]), [0n, 0n, 0n, 0n, lenderBalance + payout.debt, payout.eachAgent, payout.eachAgent,
         payout.eachAgent + payout.costReserve, payout.treasuryPayout]);
       return { name: productName, environment: publicDemo ? network : "local-anvil", chainId: chain.id,
-        market: "seeded test fixture", strategy: reviewed.mode, governedAccount, executor, adapter, lender, manager,
+        market: actualMorpho ? "official Morpho Blue on a disposable chain" : "seeded test fixture",
+        strategy: reviewed.mode, governedAccount, executor, adapter, lender, manager,
+        discovery: search, riskReview: review, veto, discoveredBorrowers: scan?.discovered,
         strategyId, surplusSplit, policyVersion: current.version, configured: configured.transactionHash, blockedConfig,
         staleRejected: true, stale: { hash: staleTx.hash, reason: "StalePolicy" }, allowed: receipt.transactionHash, gasUsed: receipt.gasUsed, blocked, payout };
     }

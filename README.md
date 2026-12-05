@@ -67,7 +67,7 @@ SURPLUS_SPLIT_BPS=6000,1500,2500 bash script/verify-local.sh
 
 ## Modular settlement
 
-The modular executor runs typed Uniswap v4 swaps through one flash draw. Each market enters through an approved lender adapter. The Morpho adapter uses the native liquidation interface. Each strategy starts with a 72/18/10 LP, agent, and treasury split. Bloxchain's configuration roles can change a split or rebate pool, permit individual swap pools, or suspend a strategy. Each change increments that strategy's policy version. A plan signed against the previous version is rejected.
+The modular executor runs typed Uniswap v4 swaps through one flash draw. Each market enters through an approved lender adapter. The Morpho adapter uses the native liquidation interface. For ERC-4626 collateral, the vault adapter redeems seized shares into the underlying before any swap, on the same executor and within the same transaction. The signed collateral floor is in underlying units. Test coverage uses an OpenZeppelin vault with a non-1:1 share price. Each strategy starts with a 72/18/10 LP, agent, and treasury split. Bloxchain's configuration roles can change a split or rebate pool, permit individual swap pools, or suspend a strategy. Each change increments that strategy's policy version. A plan signed against the previous version is rejected.
 
 Run the local governed scenarios after compiling in a disposable checkout.
 
@@ -76,7 +76,7 @@ DEMO_STRATEGY=modular SURPLUS_SPLIT_BPS=8000,1500,500 npm run demo:local
 DEMO_STRATEGY=modular DEMO_LIQUIDATION_SKEW=1 npm run demo:local
 ```
 
-The harness checks a successful configuration update, an unauthorized configuration attempt, a stale signed plan that fails, and an authorized settlement that leaves the adapter and executor with zero fixture inventory. The older local modes and recorded receipts use the original executor. New modular quote proposals in this harness use deterministic simulation.
+The harness checks a successful configuration update, an unauthorized configuration attempt, a stale signed plan that fails, and an authorized settlement that leaves the adapter and executor with zero fixture inventory. The older local modes and recorded receipts use the original executor. With the optional Scout policy enabled, Workers AI chooses which approved cycle to simulate. Quotes, Risk review, signing, and settlement use deterministic checks.
 
 The modular executor also settled on Base Sepolia after a governed change to 80/15/5. The pool received 140.15 demo USDC. The old signed version failed, Executor's attempt to change the split reverted, and Scout's attempt to submit the fresh signed plan reverted. Verify this fixture with `FLASHSQUAD_ENS_NAMESPACE=flashsquad.eth npm run verify:receipt -- --modular`. [Split change](https://sepolia.basescan.org/tx/0xae97a85912af05c7fe05ef32221dc0b13de0868277cb4ff5f7d685000b2ca84b) · [Stale plan](https://sepolia.basescan.org/tx/0x0c3fa4c5151d9c52660114cd03c6bcd71389a8f93e2c6369a40655e696f7c141) · [Settlement](https://sepolia.basescan.org/tx/0x8a3808fb8613b6dfd6d8a6f0980543dcb267bcd077f973a5daf9187eb2b42128)
 
@@ -144,6 +144,25 @@ The recorded mode reads the state just before each verified settlement. The CLI 
 `npm run scout:morpho -- /path/to/market.json` scans one approved Morpho Blue market using its `Borrow` events. The JSON config contains `morpho`, `marketId`, and `fromBlock` (a decimal string). Start at market creation for full borrower coverage. The default RPC is local Anvil. Set `MORPHO_SCOUT_RPC_URL` to use a compatible Base Sepolia RPC.
 
 The reader simulates interest accrual and reads the oracle, market and positions in one call per batch at the same block. It reports each open position's debt, borrowing limit, and whether it is liquidatable. The JavaScript scanner does not submit transactions. To size and compare routes too, add a `quotePolicy` object with `executor`, `baseCost`, `combinedCost`, `arbInput`, and `minimumNet`. Amounts are decimal strings in the loan token's smallest unit. The executor must be deployed from a revision exposing `marketId()` and configured for that exact Morpho market. Scout tests a quarter, half, and all of the estimated seizable collateral. It compares the collateral sale and both arbitrage directions for each size, and reports the route with the highest net surplus that clears the floor. A missing standalone quote disqualifies that size. Quote mode checks the latest block and verifies its hash after simulation. Risk re-simulates the winning trade at a fresh block with its exact surplus floor and deadline. Only a `SIMULATED` review passes this check. It is a read-only result. Tested on Anvil against [Morpho Blue `e9df9fba`](https://github.com/morpho-org/morpho-blue/commit/e9df9fba6288dec1323ad10d57e915f9089098ec).
+
+### Model-directed route discovery
+
+Run either governed modular fixture with `FLASHSQUAD_SCOUT_AI=1` and load the Git-ignored Workers AI credentials:
+
+```bash
+FLASHSQUAD_SCOUT_AI=1 DEMO_STRATEGY=modular node --env-file=.env.workers-ai.local script/local-demo.mjs
+FLASHSQUAD_SCOUT_AI=1 DEMO_STRATEGY=modular DEMO_LIQUIDATION_SKEW=1 node --env-file=.env.workers-ai.local script/local-demo.mjs
+```
+
+Scout reads the approved pools at the quote block. One model request gets their relative price and chooses from the direct sale and two cycle directions. Scout always simulates the direct sale, and only simulates the selected cycle when inference is enabled and valid. A failed or invalid response falls back to the deterministic set. The output logs the model's choice, the simulation shortlist, token usage when reported, the fresh Risk decision, and a deliberately failed surplus check. The model has no wallet or calldata access.
+
+For modular Morpho discovery, add `strategyId`, `salePool`, and `alternativePool` to the existing quote policy. Pools use the Uniswap v4 key fields `currency0`, `currency1`, `fee`, `tickSpacing`, and `hooks`. Scout checks the on-chain pool allowlist and the adapter's Morpho market, then checks at most eight discovered borrowers and three sizes each. It uses 10 basis points of flash principal headroom for interest changes and keeps the surplus floor binding. The command is read-only by default. An explicit `--submit-local` runs one fresh signed settlement on loopback Anvil using an owner-only `FLASHSQUAD_LOCAL_SIGNERS` file containing separate `risk` and `executor` keys that already hold the applicable Bloxchain roles. These keys are dedicated to the local chain.
+
+The modular harness can use official Morpho Blue artifacts locally through `FLASHSQUAD_MORPHO_ARTIFACT` and a local oracle artifact through `FLASHSQUAD_ORACLE_ARTIFACT`. The oracle must expose `price()` and `setPrice(uint256)`. The harness seeds the undercollateralized position, then discovers it from the official `Borrow` event before it submits a trade. It accepts these artifacts only in the local modular mode.
+
+### Aave Base Sepolia discovery
+
+`npm run scout:aave -- 50000` scans the official Base Sepolia Aave V3 pool over the requested finalized block window. It discovers borrowers from protocol events and reads their current debt and health factors at the same block. It reports eligibility for monitoring. Aave sizing and execution against a real Aave market require an approved collateral and debt pair and are separate from this reader. [Aave address book](https://github.com/aave-dao/aave-address-book/blob/main/src/AaveV3BaseSepolia.sol)
 
 ## Liquidation route decision
 

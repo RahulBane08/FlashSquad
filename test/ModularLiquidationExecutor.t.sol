@@ -2,6 +2,10 @@
 pragma solidity 0.8.26;
 
 import {Test} from "forge-std/Test.sol";
+import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {MorphoVaultLiquidationAdapter} from "../src/MorphoVaultLiquidationAdapter.sol";
 import {PoolManager} from "v4-core/src/PoolManager.sol";
 import {PoolModifyLiquidityTest} from "v4-core/src/test/PoolModifyLiquidityTest.sol";
 import {PoolSwapTest} from "v4-core/src/test/PoolSwapTest.sol";
@@ -177,6 +181,42 @@ contract ModularLiquidationExecutorTest is Test {
         assertEq(lender.debt(), DEBT);
     }
 
+    function testRedeemsSeizedVaultSharesBeforeSellingThroughSameExecutor() public {
+        VaultFixture vault = new VaultFixture(collateral);
+        collateral.approve(address(vault), 600 ether);
+        uint256 shares = vault.deposit(600 ether, address(this));
+        collateral.transfer(address(vault), 600 ether);
+        uint256 underlying = vault.previewRedeem(shares);
+        assertGt(underlying, shares);
+        FixtureLender vaultLender = new FixtureLender(loan, vault, address(this));
+        vault.approve(address(vaultLender), shares);
+        vaultLender.seed(BORROWER, DEBT, shares);
+        MorphoVaultLiquidationAdapter vaultAdapter = new MorphoVaultLiquidationAdapter(
+            address(desk), vaultLender, LiquidationMarket(address(loan), address(vault), address(0), address(0), 0)
+        );
+        bytes32 id = keccak256("Vault");
+        vm.startPrank(GOVERNED);
+        desk.registerStrategy(id, vaultAdapter, sale);
+        desk.setPoolPermission(id, sale, true);
+        vm.stopPrank();
+        ModularLiquidationExecutor.Plan memory plan = _plan(id, 1);
+        plan.liquidationAmount = shares;
+        plan.minCollateral = underlying + 1;
+        vm.prank(GOVERNED);
+        vm.expectRevert(ModularLiquidationExecutor.InvalidFill.selector);
+        desk.executePlan(plan);
+        assertEq(vaultLender.debt(), DEBT);
+        plan.minCollateral = underlying;
+        vm.prank(GOVERNED);
+        ModularLiquidationExecutor.Settlement memory result = desk.executePlan(plan);
+        assertEq(result.collateral, underlying);
+        assertEq(result.debt, DEBT);
+        assertEq(vault.balanceOf(address(vaultAdapter)), 0);
+        assertEq(vault.balanceOf(address(desk)), 0);
+        assertEq(collateral.balanceOf(address(desk)), 0);
+        assertEq(loan.balanceOf(address(desk)), 0);
+    }
+
     function testDoesNotSpendExistingExecutorBalances() public {
         loan.transfer(address(desk), 100 ether);
         collateral.transfer(address(desk), 200 ether);
@@ -252,4 +292,8 @@ contract AavePoolFixture is IAaveV3LiquidationPool {
         require(loan.transferFrom(msg.sender, address(this), 1000 ether));
         require(collateral.transfer(msg.sender, 1200 ether));
     }
+}
+
+contract VaultFixture is ERC4626 {
+    constructor(IERC20 asset) ERC20("Fixture Vault Shares", "FV") ERC4626(asset) {}
 }
