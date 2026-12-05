@@ -266,6 +266,9 @@ async function demo(client, url) {
   const recipients = {
     scout: keys.scout.address, risk: keys.risk.address, executor: keys.executor.address, treasury: keys.treasury.address,
   };
+  // The modular executor pays the Sniper's share directly when a plan says the Sniper won.
+  const sniperPayee = privateKeyToAccount(storedKeys?.sniper ?? generatePrivateKey()).address;
+  const sniperWins = process.env.DEMO_SNIPER_WIN === "1";
   const executorArtifact = modularArtifact ?? compiled(liquidationDemo ? "FlashLiquidationExecutor" : "FlashArbExecutor");
   const lenderArtifact = actualMorpho ? JSON.parse(readFileSync(morphoArtifactFile, "utf8"))
     : liquidationDemo ? compiled("FixtureLender") : null;
@@ -275,7 +278,7 @@ async function demo(client, url) {
   const market = { loanToken: base, collateralToken: weth, oracle, irm: zeroAddress, lltv: actualMorpho ? parseEther("0.8") : 0n };
   const marketId = keccak256(encodeAbiParameters(parseAbiParameters("address,address,address,address,uint256"),
     [market.loanToken, market.collateralToken, market.oracle, market.irm, market.lltv]));
-  const executor = await deploy(executorArtifact, modular ? [manager, governedAccount, recipients]
+  const executor = await deploy(executorArtifact, modular ? [manager, governedAccount, recipients, sniperPayee]
     : liquidationDemo ? [manager, lender, governedAccount, market, recipients, surplusSplit]
       : [manager, governedAccount, base, weth, recipients, surplusSplit, extraPools]);
   if (!modular) {
@@ -451,7 +454,7 @@ async function demo(client, url) {
         strategyId, version: before.version, borrower: initialSize.borrower,
         liquidationAmount: initialSize.seizedAssets, minCollateral: initialSize.seizedAssets,
         principal: initialSize.principal, costReserve: parseEther("10"), minNetSurplus: parseEther("10"), deadline: block.timestamp + 900n,
-        steps: [{ pool: poolA, zeroForOne: !baseFirst, amountIn: 0n, minOut: 1n, priceLimit: 0n }],
+        steps: [{ pool: poolA, zeroForOne: !baseFirst, amountIn: 0n, minOut: 1n, priceLimit: 0n }], sniperWon: false,
       };
       const stale = await requestFor(keys.risk, "executePlan", [plan]);
       const splitUpdate = await requestFor(keys.recovery, "updateSplit", [strategyId, surplusSplit]);
@@ -506,7 +509,7 @@ async function demo(client, url) {
       assert.equal(veto.status, "REJECTED");
       assert.equal(veto.reason, "BelowMinimumSurplus");
       const { review, envelope: request } = await signReviewedModularPlan({
-        context, trade: reviewed.trade, chain, riskWallet: wallet(keys.risk),
+        context, trade: { ...reviewed.trade, sniperWon: sniperWins }, chain, riskWallet: wallet(keys.risk),
       });
       assert.equal(review.status, "SIMULATED");
       assert.ok(request);
@@ -528,9 +531,12 @@ async function demo(client, url) {
       assert.deepEqual(await Promise.all([
         balance(executor, base), balance(executor, weth), balance(adapter, base), balance(adapter, weth),
         balance(lender, base), balance(recipients.scout, base), balance(recipients.risk, base),
-        balance(recipients.executor, base), balance(recipients.treasury, base),
-      ]), [0n, 0n, 0n, 0n, lenderBalance + payout.debt, payout.eachAgent, payout.eachAgent,
-        payout.eachAgent + payout.costReserve, payout.treasuryPayout]);
+        balance(recipients.executor, base), balance(recipients.treasury, base), balance(sniperPayee, base),
+      ]), [0n, 0n, 0n, 0n, lenderBalance + payout.debt, sniperWins ? 0n : payout.eachAgent, payout.eachAgent,
+        payout.eachAgent + payout.costReserve, payout.treasuryPayout, sniperWins ? payout.eachAgent : 0n]);
+      const sniperPaid = parseEventLogs({ abi: executorArtifact.abi, eventName: "SniperPaid",
+        logs: receipt.logs.filter((log) => log.address.toLowerCase() === executor.toLowerCase()) });
+      assert.deepEqual(sniperPaid.map(({ args }) => [args.sniper, args.amount]), sniperWins ? [[sniperPayee, payout.eachAgent]] : []);
       return { name: productName, environment: publicDemo ? network : "local-anvil", chainId: chain.id,
         market: actualMorpho ? "official Morpho Blue on a disposable chain" : "seeded test fixture",
         strategy: reviewed.mode, governedAccount, executor, adapter, lender, manager,

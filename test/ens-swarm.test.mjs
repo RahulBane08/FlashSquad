@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, parseAbi, toHex } from "viem";
+import { ContractFunctionRevertedError, decodeFunctionData, encodeAbiParameters, encodeEventTopics, parseAbi, toHex } from "viem";
 import { packetToBytes } from "viem/ens";
 import { recordPayout, recordSettlement, traceSettlement, verifyAgentIdentity } from "../script/ens-directory.mjs";
 
@@ -12,6 +12,7 @@ const forwardHash = `0x${"f".repeat(64)}`;
 const abi = parseAbi([
   "event PlanSettled(bytes32 indexed strategyId,uint64 version,address indexed borrower,uint256 principal,uint256 debt,uint256 donation,uint256 netSurplus,uint256 costReserve,uint256 eachAgent,uint256 treasuryPayout)",
   "event Transfer(address indexed from,address indexed to,uint256 value)",
+  "event SniperPaid(bytes32 indexed strategyId,address indexed sniper,uint256 amount)",
   "function setText(bytes name,string key,string value)", "function multicall(bytes[] data) returns(bytes[])",
 ]);
 const encodeLog = (eventName, args, at) => {
@@ -55,7 +56,10 @@ const chainClient = (receipts, paidScout = scout) => ({
 });
 
 test("Sniper is discoverable by ENS but outside the executor-paid identity check", async () => {
-  const client = { readContract: async () => [scout, risk, exec, treasury] };
+  const client = { readContract: async ({ functionName }) => {
+    if (functionName === "sniper") throw new ContractFunctionRevertedError({ abi: [], functionName });
+    return [scout, risk, exec, treasury];
+  } };
   const without = await verifyAgentIdentity({ ensClient: ens({ scout, risk, exec }).ensClient, client, executor, namespace });
   assert.deepEqual([without.sniper.name, without.sniper.address], ["sniper.flashsquad.eth", null]);
   const withSniper = await verifyAgentIdentity({ ensClient: ens({ scout, risk, exec, sniper }).ensClient, client, executor, namespace });
@@ -130,4 +134,53 @@ test("a trace verifies the winner and follows a Sniper payout to the exact trans
   const baseline = await setup("baseline", {});
   assert.deepEqual([baseline.winner, baseline.verified, baseline.payout], ["baseline", true, undefined]);
   assert.equal((await setup(undefined, {})).verified, false); // no winner recorded
+});
+
+// An executor with a Sniper payee: the Sniper's share is paid inside the settlement.
+const strategyId = `0x${"1".repeat(64)}`;
+const paidSettlement = (paidTo = sniper, eventAmount = 5n, transferAmount = 5n, eventFrom = executor) => ({ ...settledReceipt, logs: [
+  ...settledReceipt.logs,
+  encodeLog("Transfer", { from: executor, to: paidTo, value: transferAmount }, usdc),
+  encodeLog("SniperPaid", { strategyId, sniper, amount: eventAmount }, eventFrom),
+] });
+
+test("an executor that pays the Sniper requires sniper.<namespace> to resolve to its Sniper payee", async () => {
+  const client = (payee) => ({ readContract: async ({ functionName }) => functionName === "sniper" ? payee : [scout, risk, exec, treasury] });
+  const directory = await verifyAgentIdentity({ ensClient: ens({ scout, risk, exec, sniper }).ensClient, client: client(sniper), executor, namespace });
+  assert.equal(directory.sniper.address, sniper);
+  await assert.rejects(verifyAgentIdentity({ ensClient: ens({ scout, risk, exec }).ensClient, client: client(sniper), executor, namespace }),
+    /sniper\.flashsquad\.eth resolves to nothing, but the executor pays sniper/);
+  await assert.rejects(verifyAgentIdentity({ ensClient: ens({ scout, risk, exec, sniper: address("9") }).ensClient, client: client(sniper), executor, namespace }),
+    /but the executor pays sniper/);
+  // Any other failure of sniper() is not mistaken for an older executor.
+  const down = { readContract: async ({ functionName }) => { if (functionName === "sniper") throw new Error("socket hang up"); return [scout, risk, exec, treasury]; } };
+  await assert.rejects(verifyAgentIdentity({ ensClient: ens({ scout, risk, exec }).ensClient, client: down, executor, namespace }), /socket hang up/);
+});
+
+test("a settlement that paid the Sniper credits its earnings to the Sniper, not Scout", async () => {
+  const { ensClient, wallet, stored, writes } = ens({ scout, risk, exec, sniper });
+  await recordSettlement({ ensClient, client: chainClient({}), wallet, namespace, receipt: paidSettlement(), winner: "sniper" });
+  assert.deepEqual(writes, [19]); // 16 track-record keys for four paid roles + winner record + Sniper's last win and count
+  const earned = `flashsquad.earned:84532:${usdc}`;
+  assert.deepEqual(["scout", "risk", "exec", "sniper"].map((role) => stored[`${role}.flashsquad.eth`][earned]), ["0", "5", "5", "5"]);
+  assert.equal(stored["sniper.flashsquad.eth"]["flashsquad.wins"], "1");
+  // A SniperPaid event from another contract is not the executor's.
+  const other = ens({ scout, risk, exec, sniper });
+  await recordSettlement({ ...other, client: chainClient({}), namespace, receipt: paidSettlement(sniper, 5n, 5n, address("9")), winner: "sniper" });
+  assert.equal(other.stored["scout.flashsquad.eth"][earned], "5");
+});
+
+test("a trace verifies an on-chain Sniper payment from the settlement alone", async () => {
+  const trace = async (receipt, winner = "sniper") => {
+    const { ensClient, wallet } = ens({ scout, risk, exec, sniper });
+    await recordSettlement({ ensClient, client: chainClient({}), wallet, namespace, receipt, winner });
+    return traceSettlement({ ensClient, namespace, settlement: settlementHash, client: chainClient({ [settlementHash]: receipt }) });
+  };
+  const good = await trace(paidSettlement());
+  assert.deepEqual([good.verified, good.payout], [true, { hash: settlementHash, onchain: true, verified: true }]);
+  assert.equal((await trace(paidSettlement(), "baseline")).verified, false); // the Sniper was paid, so it must be the winner
+  assert.equal((await trace(paidSettlement(address("9")))).verified, false); // the tokens went elsewhere
+  assert.equal((await trace(paidSettlement(sniper, 4n))).verified, false); // the event names another amount
+  assert.equal((await trace(paidSettlement(sniper, 5n, 4n))).verified, false); // the transfer moved another amount
+  assert.equal((await trace(paidSettlement(sniper, 5n, 5n, address("9")))).verified, false); // not the executor's event
 });

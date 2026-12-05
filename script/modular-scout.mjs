@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { ContractFunctionRevertedError, encodeAbiParameters, isAddressEqual, keccak256, parseAbi, parseAbiParameters, zeroAddress } from "viem";
+import { ContractFunctionRevertedError, encodeAbiParameters, parseAbiItem, isAddressEqual, keccak256, parseAbi, parseAbiParameters, zeroAddress } from "viem";
 import { selectLiquidationRoute } from "./liquidation-selector.mjs";
 import { routeIds } from "./scout-route-policy.mjs";
 import { hintBinding, hintIsFresh } from "./agent-hints.mjs";
@@ -21,6 +21,22 @@ export const modularAbi = parseAbi([
   "error ResidualBalance(address token)",
   ...aaveUnavailable.map((name) => `error ${name}()`),
 ]);
+// An executor that pays the Sniper on-chain takes the same plan plus a sniperWon flag.
+export const sniperPlanAbi = [...modularAbi.filter((item) => item.name !== "executePlan"),
+  parseAbiItem(`function executePlan((bytes32 strategyId,uint64 version,address borrower,uint256 liquidationAmount,uint256 minCollateral,uint256 principal,uint256 costReserve,uint256 minNetSurplus,uint256 deadline,(${pool} pool,bool zeroForOne,uint256 amountIn,uint256 minOut,uint160 priceLimit)[] steps,bool sniperWon) plan) returns ((uint256 collateral,uint256 debt,uint256 netSurplus,uint256 donation))`),
+  parseAbiItem("function sniper() view returns (address)")];
+
+// The Sniper address an executor pays on-chain, or null for an executor without one (it reverts on sniper()).
+// Any other failure, such as an RPC error, is thrown, so an unreachable node never passes for an older executor.
+export async function executorSniper(client, executor, blockNumber) {
+  try {
+    return await client.readContract({ address: executor, abi: sniperPlanAbi, functionName: "sniper", blockNumber });
+  } catch (error) {
+    if (error.walk?.((cause) => cause instanceof ContractFunctionRevertedError)) return null;
+    throw error;
+  }
+}
+
 const adapterAbi = parseAbi(["function lender() view returns (address)", "function marketId() view returns (bytes32)",
   "function pool() view returns (address)"]);
 const vaultAbi = parseAbi([
@@ -38,7 +54,8 @@ export async function loadModularMarket({ chainId, client, executor, strategyId,
   const read = (functionName, args) => client.readContract({
     address: executor, abi: modularAbi, functionName, args, blockNumber: block.number,
   });
-  const [strategy, account, manager] = await Promise.all([read("strategy", [strategyId]), read("governedAccount"), read("manager")]);
+  const [strategy, account, manager, sniper] = await Promise.all([read("strategy", [strategyId]), read("governedAccount"), read("manager"),
+    executorSniper(client, executor, block.number)]);
   assert.ok(strategy.enabled, "Strategy is disabled");
   const adapter = (functionName) => client.readContract({
     address: strategy.adapter, abi: adapterAbi, functionName, blockNumber: block.number,
@@ -58,6 +75,7 @@ export async function loadModularMarket({ chainId, client, executor, strategyId,
   ]);
   assert.ok(approved.every(Boolean), "Scout pool is outside the strategy");
   const context = { chainId, client, executor, account, manager, strategyId, version: strategy.version, keys, ids, block,
+    sniper, abi: sniper ? sniperPlanAbi : modularAbi,
     loanFirst: isAddressEqual(salePool.currency0, strategy.loan) };
   if (aave) {
     assert.ok(isAddressEqual(strategy.loan, aave.loan) && isAddressEqual(strategy.collateral, aave.collateral)
@@ -74,9 +92,9 @@ export async function loadModularMarket({ chainId, client, executor, strategyId,
   return { ...context, vault };
 }
 
-export function simulateModularPlan({ client, executor, account }, plan, blockNumber) {
+export function simulateModularPlan({ client, executor, account, abi = modularAbi }, plan, blockNumber) {
   return client.simulateContract({
-    address: executor, account, abi: modularAbi, functionName: "executePlan", args: [plan], blockNumber,
+    address: executor, account, abi, functionName: "executePlan", args: [plan], blockNumber,
   });
 }
 
@@ -148,6 +166,7 @@ export async function quoteModularSize(context, { borrower, seizedAssets, princi
       costReserve: direct ? costs.baseCost : costs.combinedCost, minNetSurplus: 1n,
       deadline: block.timestamp + costs.deadlineSeconds,
       steps: [step(sale, !loanFirst, 0n), ...(!direct ? [step(buy, loanFirst, arbInput), step(sell, !loanFirst, 0n)] : [])],
+      sniperWon: false, // Set by the worker for the winning route; it moves a share, never the surplus.
     };
   });
   const quotes = await Promise.all(routes.map(async (route, index) => {

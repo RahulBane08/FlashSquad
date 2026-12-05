@@ -8,7 +8,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia, foundry, sepolia } from "viem/chains";
 import { discoverMorphoBorrowers, scanMorphoMarket } from "./morpho-scout.mjs";
 import { aaveBaseSepoliaPool, discoverAaveBorrowers, scanAaveMarket } from "./aave-scout.mjs";
-import { loadModularMarket, quoteModularSize, readPoolSignal, modularAbi } from "./modular-scout.mjs";
+import { executorSniper, loadModularMarket, quoteModularSize, readPoolSignal, modularAbi } from "./modular-scout.mjs";
 import { signReviewedModularPlan } from "./modular-governance.mjs";
 import { hintBinding, opportunityKey } from "./agent-hints.mjs";
 import { createBackgroundAgent, createScoutPriorityPolicy, createSniperPolicy, planCandidates, scoutHints, scoutInputKey,
@@ -107,6 +107,9 @@ if (submit) {
   // Opt-in Option A payout: the Scout wallet forwards the winning agent's share after each final settlement.
   // The config key is `forward` because `payout` already names a settlement receipt in the demo records.
   let payout;
+  // An executor with a Sniper payee pays the Sniper's share in the settlement itself; a forward on top would pay it twice.
+  const onchainSniper = await executorSniper(client, executor);
+  assert.ok(!(onchainSniper && config.forward), `This executor pays the Sniper on-chain at ${onchainSniper}: remove the forward setting`);
   if (config.forward) {
     const recipients = Object.fromEntries(Object.entries(config.forward.recipients ?? {}).map(([agent, address]) => {
       assert.ok(["sniper"].includes(agent), `Unknown payout agent ${agent}`);
@@ -266,7 +269,9 @@ async function tick() {
   }
   let entry;
   try {
-    const { review, envelope } = await signReviewedModularPlan({ context, trade: best.trade, chain, riskWallet: signer.risk });
+    // On an executor with a Sniper payee, a Sniper win is part of the plan Risk signs: the executor pays the Sniper directly.
+    const trade = context.sniper && best.agent === "sniper" ? { ...best.trade, sniperWon: true } : best.trade;
+    const { review, envelope } = await signReviewedModularPlan({ context, trade, chain, riskWallet: signer.risk });
     if (!envelope) {
       last = block.hash;
       report({ status: "RISK_REJECTED", review });

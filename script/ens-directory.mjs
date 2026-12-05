@@ -1,14 +1,15 @@
 import { encodeFunctionData, getAddress, parseAbi, parseEventLogs, toHex } from "viem";
 import { normalize, packetToBytes } from "viem/ens";
-import { modularAbi } from "./modular-scout.mjs";
+import { executorSniper, modularAbi } from "./modular-scout.mjs";
 
 export const agentRoles = Object.freeze({
   scout: "Compares liquidation routes on the same starting state.",
   risk: "Reviews the selected route and signs its minimum surplus.",
   exec: "Submits the signed liquidation through a governed account.",
-  sniper: "Sizes an extra arbitrage leg from the pool gap; Scout forwards its share when that leg wins.",
+  sniper: "Sizes an extra arbitrage leg from the pool gap; it is paid the Scout share when that leg wins.",
 });
-// The roles the executor pays on-chain. Sniper is paid by Scout's forward instead.
+// The roles every executor pays on-chain. Sniper is paid on-chain only by an executor with a Sniper payee;
+// on an older executor Scout forwards its share instead.
 export const paidRoles = Object.freeze(["scout", "risk", "exec"]);
 
 export async function resolveAgentDirectory(client, namespace) {
@@ -32,8 +33,9 @@ export async function verifyAgentIdentity({ ensClient, client, executor, namespa
     resolveAgentDirectory(ensClient, namespace),
     client.readContract({ address: executor, abi: recipientsAbi, functionName: "recipients" }),
   ]);
-  const paid = { scout, risk, exec };
-  for (const role of paidRoles) {
+  const sniper = await executorSniper(client, executor);
+  const paid = { scout, risk, exec, ...(sniper && { sniper }) };
+  for (const role of Object.keys(paid)) {
     const { name, address } = directory[role];
     if (!address || getAddress(address) !== getAddress(paid[role])) {
       throw new Error(`${name} resolves to ${address ?? "nothing"}, but the executor pays ${role} at ${paid[role]}`);
@@ -45,6 +47,10 @@ export async function verifyAgentIdentity({ ensClient, client, executor, namespa
 const settledAbi = parseAbi([
   "event PlanSettled(bytes32 indexed strategyId,uint64 version,address indexed borrower,uint256 principal,uint256 debt,uint256 donation,uint256 netSurplus,uint256 costReserve,uint256 eachAgent,uint256 treasuryPayout)",
 ]);
+const sniperPaidAbi = parseAbi(["event SniperPaid(bytes32 indexed strategyId,address indexed sniper,uint256 amount)"]);
+// The executor's SniperPaid event in a settlement, if it paid the Sniper there.
+const sniperPaidIn = (receipt, executor) => parseEventLogs({ abi: sniperPaidAbi, eventName: "SniperPaid",
+  logs: receipt.logs.filter((log) => getAddress(log.address) === getAddress(executor)) });
 const resolverAbi = parseAbi(["function setText(bytes name,string key,string value)", "function multicall(bytes[] data) returns(bytes[])"]);
 // Amounts are keyed by chain and payout token, so totals in different assets never mix (and legacy unkeyed totals are not reused).
 export const trackRecordKeys = (chainId, token) => ["flashsquad.last-settlement", "flashsquad.settlements",
@@ -68,10 +74,14 @@ export async function recordSettlement({ ensClient, wallet, namespace, receipt, 
   const [chainId, { loan }] = await Promise.all([client.getChainId(), client.readContract({ address: settled.address,
     abi: modularAbi, functionName: "strategy", args: [strategyId], blockNumber: receipt.blockNumber })]);
   const keys = trackRecordKeys(chainId, loan);
-  const calls = await Promise.all(paidRoles.map(async (role) => {
+  // When the executor paid the Sniper in this settlement, the Sniper earned the Scout share and Scout earned nothing.
+  const sniperPaid = sniperPaidIn(receipt, settled.address).length > 0;
+  const roles = sniperPaid ? [...paidRoles, "sniper"] : paidRoles;
+  const calls = await Promise.all(roles.map(async (role) => {
     const name = normalize(`${role}.${namespace}`);
     const [, count, earned, donated] = await Promise.all(keys.map((key) => ensClient.getEnsText({ name, key })));
-    const values = [receipt.transactionHash, total(count) + 1n, total(earned) + eachAgent, total(donated) + donation];
+    const share = sniperPaid && role === "scout" ? 0n : eachAgent;
+    const values = [receipt.transactionHash, total(count) + 1n, total(earned) + share, total(donated) + donation];
     return keys.map((key, index) => encodeFunctionData({
       abi: resolverAbi, functionName: "setText", args: [toHex(packetToBytes(name)), key, String(values[index])],
     }));
@@ -131,6 +141,19 @@ export async function traceSettlement({ ensClient, client, namespace, settlement
   const winner = await ensClient.getEnsText({ name: directory.scout.name, key: winnerKey(chainId, settlement) });
   const scoutPaid = Boolean(directory.scout.address) && getAddress(directory.scout.address) === getAddress(paidScout);
   const trace = { settlement, chainId, winner, agents: directory, eachAgent: settled.args.eachAgent, token: loan, scoutPaid };
+  const [sniperPaid, ...extra] = sniperPaidIn(receipt, settled.address);
+  if (sniperPaid) {
+    // Paid in the settlement itself: the Sniper won, the event names its ENS address and eachAgent, and the executor
+    // moved exactly that amount of the payout token to it.
+    const sniper = directory.sniper.address && getAddress(directory.sniper.address);
+    const moved = parseEventLogs({ abi: transferAbi, eventName: "Transfer",
+      logs: receipt.logs.filter((log) => getAddress(log.address) === getAddress(loan)) })
+      .filter(({ args }) => args.from === getAddress(settled.address) && args.to === sniper);
+    const verified = winner === "sniper" && scoutPaid && extra.length === 0 && Boolean(sniper)
+      && sniperPaid.args.sniper === sniper && sniperPaid.args.amount === settled.args.eachAgent
+      && moved.length === 1 && moved[0].args.value === settled.args.eachAgent;
+    return { ...trace, payout: { hash: settlement, onchain: true, verified }, verified };
+  }
   if (winner !== "sniper") return { ...trace, verified: ["baseline", "scout"].includes(winner) && scoutPaid };
   const forward = directory.sniper.address && await ensClient.getEnsText({ name: directory.sniper.name, key: payoutKey(chainId, settlement) });
   if (!forward) return { ...trace, verified: false, payout: null };

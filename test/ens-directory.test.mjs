@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ContractFunctionRevertedError } from "viem";
 import { verifyAgentIdentity } from "../script/ens-directory.mjs";
 
 const [scout, risk, exec, treasury] = ["0x1", "0x2", "0xabc", "0x4"].map((n) => `0x${n.slice(2).padStart(40, "0")}`);
@@ -9,6 +10,8 @@ const ensClient = (records) => ({
   getEnsText: async () => null,
 });
 const client = { readContract: async ({ functionName }) => {
+  // An executor without a Sniper payee reverts on sniper().
+  if (functionName === "sniper") throw new ContractFunctionRevertedError({ abi: [], functionName });
   assert.equal(functionName, "recipients");
   return [scout, risk, exec, treasury];
 } };

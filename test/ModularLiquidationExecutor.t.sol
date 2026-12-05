@@ -29,6 +29,7 @@ contract ModularLiquidationExecutorTest is Test {
     address private constant RISK = address(0x234);
     address private constant EXEC = address(0x345);
     address private constant TREASURY = address(0x456);
+    address private constant SNIPER = address(0x678);
     address private constant BORROWER = address(0x567);
     uint256 private constant DEBT = 1000 ether;
     uint256 private constant SEIZED = 1200 ether;
@@ -50,7 +51,7 @@ contract ModularLiquidationExecutorTest is Test {
         collateral = new FixtureToken("DEMO_CBTC", address(this));
         lender = new FixtureLender(loan, collateral, address(this));
         desk = new ModularLiquidationExecutor(
-            manager, GOVERNED, FlashLiquidationExecutor.Recipients(SCOUT, RISK, EXEC, TREASURY)
+            manager, GOVERNED, FlashLiquidationExecutor.Recipients(SCOUT, RISK, EXEC, TREASURY), SNIPER
         );
         adapter = new MorphoLiquidationAdapter(
             address(desk), lender, LiquidationMarket(address(loan), address(collateral), address(0), address(0), 0)
@@ -110,6 +111,25 @@ contract ModularLiquidationExecutorTest is Test {
         plan.steps[1] = ModularLiquidationExecutor.Step(sale, loanFirst, 100 ether, 1, 0);
         plan.steps[2] = ModularLiquidationExecutor.Step(other, !loanFirst, 0, 110 ether, 0);
         _check(7200, 1800, plan);
+    }
+
+    function testPaysTheScoutShareToTheSniperOnlyWhenTheSniperWon() public {
+        ModularLiquidationExecutor.Plan memory plan = _plan(A, 1);
+        plan.sniperWon = true;
+        vm.expectEmit(true, true, false, false, address(desk));
+        emit ModularLiquidationExecutor.SniperPaid(A, SNIPER, 0);
+        _check(7200, 1800, plan);
+        assertGt(loan.balanceOf(SNIPER), 0);
+    }
+
+    function testRejectsAMissingSniperOrOneThatIsTheScout() public {
+        FlashLiquidationExecutor.Recipients memory payees =
+            FlashLiquidationExecutor.Recipients(SCOUT, RISK, EXEC, TREASURY);
+        vm.expectRevert(ModularLiquidationExecutor.InvalidConfiguration.selector);
+        new ModularLiquidationExecutor(manager, GOVERNED, payees, address(0));
+        vm.expectRevert(ModularLiquidationExecutor.InvalidConfiguration.selector);
+        new ModularLiquidationExecutor(manager, GOVERNED, payees, SCOUT);
+        assertEq(new ModularLiquidationExecutor(manager, GOVERNED, payees, SNIPER).sniper(), SNIPER);
     }
 
     function testRollsBackOnBadStepOutputAndProfitFloor() public {
@@ -240,13 +260,15 @@ contract ModularLiquidationExecutorTest is Test {
             RESERVE,
             100 ether,
             block.timestamp + 60,
-            new ModularLiquidationExecutor.Step[](stepCount)
+            new ModularLiquidationExecutor.Step[](stepCount),
+            false
         );
         plan.steps[0] = ModularLiquidationExecutor.Step(sale, !loanFirst, 0, 1, 0);
     }
 
     function _check(uint256 lpBps, uint256 agentBps, ModularLiquidationExecutor.Plan memory plan) private {
         uint256 scoutBefore = loan.balanceOf(SCOUT);
+        uint256 sniperBefore = loan.balanceOf(SNIPER);
         uint256 riskBefore = loan.balanceOf(RISK);
         uint256 execBefore = loan.balanceOf(EXEC);
         uint256 treasuryBefore = loan.balanceOf(TREASURY);
@@ -256,7 +278,8 @@ contract ModularLiquidationExecutorTest is Test {
         assertEq(result.debt, DEBT);
         assertEq(result.collateral, SEIZED);
         assertEq(result.donation, result.netSurplus * lpBps / 10_000);
-        assertEq(loan.balanceOf(SCOUT) - scoutBefore, each);
+        assertEq(loan.balanceOf(SCOUT) - scoutBefore, plan.sniperWon ? 0 : each);
+        assertEq(loan.balanceOf(SNIPER) - sniperBefore, plan.sniperWon ? each : 0);
         assertEq(loan.balanceOf(RISK) - riskBefore, each);
         assertEq(loan.balanceOf(EXEC) - execBefore, each + RESERVE);
         assertEq(loan.balanceOf(TREASURY) - treasuryBefore, result.netSurplus - result.donation - 3 * each);

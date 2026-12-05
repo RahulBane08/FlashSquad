@@ -70,7 +70,10 @@ contract MorphoCohortForkTest is Test {
         assertEq(market.collateralToken, CBTC);
         PoolKey memory pool = PoolKey(Currency.wrap(USDC), Currency.wrap(CBTC), fee, tickSpacing, IHooks(address(0)));
         ModularLiquidationExecutor desk = new ModularLiquidationExecutor(
-            MANAGER, address(this), FlashLiquidationExecutor.Recipients(address(1), address(2), address(3), address(4))
+            MANAGER,
+            address(this),
+            FlashLiquidationExecutor.Recipients(address(1), address(2), address(3), address(4)),
+            address(5)
         );
         MorphoLiquidationAdapter adapter =
             new MorphoLiquidationAdapter(address(desk), ILiquidationLender(MORPHO), market);
@@ -92,7 +95,8 @@ contract MorphoCohortForkTest is Test {
                 costReserve: modeledCosts,
                 minNetSurplus: 1,
                 deadline: block.timestamp + 60,
-                steps: steps
+                steps: steps,
+                sniperWon: false
             })
         );
         assertEq(result.collateral, seized);

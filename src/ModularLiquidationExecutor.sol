@@ -49,6 +49,7 @@ contract ModularLiquidationExecutor is IUnlockCallback, ReentrancyGuard {
         uint256 minNetSurplus;
         uint256 deadline;
         Step[] steps;
+        bool sniperWon; // The Sniper's route won: the Scout share is paid to the Sniper instead.
     }
 
     struct Settlement {
@@ -84,22 +85,31 @@ contract ModularLiquidationExecutor is IUnlockCallback, ReentrancyGuard {
         uint256 eachAgent,
         uint256 treasuryPayout
     );
+    event SniperPaid(bytes32 indexed strategyId, address indexed sniper, uint256 amount);
 
     IPoolManager public immutable manager;
     address public immutable governedAccount;
     FlashLiquidationExecutor.Recipients public recipients;
+    address public immutable sniper;
     mapping(bytes32 => Strategy) private strategies;
     mapping(bytes32 => mapping(bytes32 => bool)) public approvedPools;
     bytes32 private pending;
 
-    constructor(IPoolManager poolManager, address account, FlashLiquidationExecutor.Recipients memory payout) {
+    constructor(
+        IPoolManager poolManager,
+        address account,
+        FlashLiquidationExecutor.Recipients memory payout,
+        address sniperRecipient
+    ) {
         if (
             address(poolManager).code.length == 0 || account == address(0) || payout.scout == address(0)
                 || payout.risk == address(0) || payout.executor == address(0) || payout.treasury == address(0)
+                || sniperRecipient == address(0) || sniperRecipient == payout.scout
         ) revert InvalidConfiguration();
         manager = poolManager;
         governedAccount = account;
         recipients = payout;
+        sniper = sniperRecipient;
     }
 
     modifier onlyGoverned() {
@@ -193,8 +203,9 @@ contract ModularLiquidationExecutor is IUnlockCallback, ReentrancyGuard {
         uint256 each = result.netSurplus * policy.split.agentsBps / 30_000;
         uint256 treasury = result.netSurplus - result.donation - 3 * each;
         if (each != 0) {
-            policy.loan.safeTransfer(recipients.scout, each);
+            policy.loan.safeTransfer(plan.sniperWon ? sniper : recipients.scout, each);
             policy.loan.safeTransfer(recipients.risk, each);
+            if (plan.sniperWon) emit SniperPaid(plan.strategyId, sniper, each);
         }
         if (each + plan.costReserve != 0) policy.loan.safeTransfer(recipients.executor, each + plan.costReserve);
         if (treasury != 0) policy.loan.safeTransfer(recipients.treasury, treasury);

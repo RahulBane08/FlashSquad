@@ -83,7 +83,8 @@ contract AaveSettlementForkTest is Test {
             costReserve: 1e6,
             minNetSurplus: 5e6,
             deadline: block.timestamp + 60,
-            steps: steps
+            steps: steps,
+            sniperWon: false
         });
         assertEq(LOAN.balanceOf(address(desk)), 0);
         plan.minNetSurplus = 100e6;
@@ -147,7 +148,8 @@ contract AaveSettlementForkTest is Test {
             costReserve: 1e6,
             minNetSurplus: 1e6,
             deadline: block.timestamp + 60,
-            steps: steps
+            steps: steps,
+            sniperWon: false
         });
         vm.expectRevert(bytes4(keccak256("MustNotLeaveDust()")));
         desk.executePlan(plan);
@@ -172,7 +174,10 @@ contract AaveSettlementForkTest is Test {
         PoolManager manager = new PoolManager(address(this));
         sale = _seedExitPool(manager);
         desk = new ModularLiquidationExecutor(
-            manager, address(this), FlashLiquidationExecutor.Recipients(address(1), address(2), address(3), address(4))
+            manager,
+            address(this),
+            FlashLiquidationExecutor.Recipients(address(1), address(2), address(3), address(4)),
+            address(5)
         );
         adapter = new AaveV3LiquidationAdapter(address(desk), IAaveV3LiquidationPool(AAVE), LOAN, COLLATERAL);
         desk.registerStrategy(STRATEGY, adapter, sale);

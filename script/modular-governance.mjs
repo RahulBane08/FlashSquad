@@ -6,7 +6,7 @@ import { modularAbi, reviewModularPlan } from "./modular-scout.mjs";
 export async function signReviewedModularPlan({ context, trade, chain, riskWallet, gasLimit = 1_500_000n }) {
   const review = await reviewModularPlan(context, trade);
   if (review.status !== "SIMULATED") return { review };
-  const data = encodeFunctionData({ abi: modularAbi, functionName: "executePlan", args: [trade] });
+  const data = encodeFunctionData({ abi: context.abi ?? modularAbi, functionName: "executePlan", args: [trade] });
   return { review, envelope: await signModularAction({ context, chain, wallet: riskWallet, data, operation: "ZeroCapTrade", gasLimit }) };
 }
 
