@@ -69,6 +69,10 @@ SURPLUS_SPLIT_BPS=6000,1500,2500 bash script/verify-local.sh
 
 The modular executor runs typed Uniswap v4 swaps through one flash draw. Each market enters through an approved lender adapter. The Morpho adapter uses the native liquidation interface. For ERC-4626 collateral, the vault adapter redeems seized shares into the underlying before any swap, on the same executor and within the same transaction. The signed collateral floor is in underlying units. Test coverage uses an OpenZeppelin vault with a non-1:1 share price. Each strategy starts with a 72/18/10 LP, agent, and treasury split. Bloxchain's configuration roles can change a split or rebate pool, permit individual swap pools, or suspend a strategy. Each change increments that strategy's policy version. A plan signed against the previous version is rejected.
 
+Use `npm run strategy:split -- /path/to/change.json` to preview an existing strategy's split. The file takes `executor`, `strategyId`, `expectedVersion` (a decimal string), and `split` with integer `lpBps`, `agentsBps`, and `treasuryBps`. It returns the current split and proposed calldata without loading keys. Set `FLASHSQUAD_CONFIG_RPC_URL` to the target Base Sepolia RPC or loopback Anvil.
+
+To apply the preview, include `maxFeePerGasWei` as a decimal string, set `FLASHSQUAD_CONFIG_SIGNERS` to an owner-only file with the authorized `recovery` and `setup` keys, and append `--apply`. The command checks the version again immediately before broadcast and verifies the version and payout event after inclusion. Coordinate with other configuration operators, since a version check in the client cannot prevent another administrative update from landing first.
+
 Run the local governed scenarios after compiling in a disposable checkout.
 
 ```bash

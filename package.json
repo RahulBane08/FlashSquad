@@ -12,7 +12,8 @@
     "scout:morpho": "node script/scout-morpho.mjs",
     "scout:aave": "node script/scout-aave.mjs",
     "worker:morpho": "node script/morpho-worker.mjs",
-    "worker:aave": "node script/lending-worker.mjs"
+    "worker:aave": "node script/lending-worker.mjs",
+    "strategy:split": "node script/strategy-split.mjs"
   },
   "dependencies": {
     "@bloxchain/contracts": "2.0.0",
