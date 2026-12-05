@@ -9,7 +9,7 @@ const ensClient = (records) => ({
   getEnsAddress: async ({ name }) => records[name.split(".")[0]],
   getEnsText: async () => null,
 });
-const client = { readContract: async ({ functionName }) => {
+const client = { getCode: async () => "0x6080", readContract: async ({ functionName }) => {
   // An executor without a Sniper payee reverts on sniper().
   if (functionName === "sniper") throw new ContractFunctionRevertedError({ abi: [], functionName });
   assert.equal(functionName, "recipients");

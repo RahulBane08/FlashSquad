@@ -126,7 +126,7 @@ if (submit) {
     }
     payout = { recipients, account };
   }
-  signer = { payout, funding, keys, ensWriter, risk, exec, abi, feeCap, dailyLimit, scope: `${chainId}:${exec.account.address.toLowerCase()}`, outbox: openSubmissionOutbox(outboxFile) };
+  signer = { onchainSniper, payout, funding, keys, ensWriter, risk, exec, abi, feeCap, dailyLimit, scope: `${chainId}:${exec.account.address.toLowerCase()}`, outbox: openSubmissionOutbox(outboxFile) };
 }
 
 const ai = createWorkersAi();
@@ -270,6 +270,7 @@ async function tick() {
   let entry;
   try {
     // On an executor with a Sniper payee, a Sniper win is part of the plan Risk signs: the executor pays the Sniper directly.
+    assert.equal(context.sniper ?? null, signer.onchainSniper ?? null, "The executor's Sniper payee changed since startup");
     const trade = context.sniper && best.agent === "sniper" ? { ...best.trade, sniperWon: true } : best.trade;
     const { review, envelope } = await signReviewedModularPlan({ context, trade, chain, riskWallet: signer.risk });
     if (!envelope) {

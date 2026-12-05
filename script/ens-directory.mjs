@@ -155,6 +155,8 @@ export async function traceSettlement({ ensClient, client, namespace, settlement
     return { ...trace, payout: { hash: settlement, onchain: true, verified }, verified };
   }
   if (winner !== "sniper") return { ...trace, verified: ["baseline", "scout"].includes(winner) && scoutPaid };
+  // An executor with a Sniper payee pays a Sniper win itself: a Scout forward never stands in for that payment.
+  if (await executorSniper(client, settled.address, receipt.blockNumber)) return { ...trace, verified: false, payout: null };
   const forward = directory.sniper.address && await ensClient.getEnsText({ name: directory.sniper.name, key: payoutKey(chainId, settlement) });
   if (!forward) return { ...trace, verified: false, payout: null };
   const paid = await client.getTransactionReceipt({ hash: forward });

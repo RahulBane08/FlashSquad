@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { ContractFunctionRevertedError, encodeAbiParameters, parseAbiItem, isAddressEqual, keccak256, parseAbi, parseAbiParameters, zeroAddress } from "viem";
+import { ContractFunctionRevertedError, encodeAbiParameters, parseAbiItem, toFunctionSelector, isAddressEqual, keccak256, parseAbi, parseAbiParameters, zeroAddress } from "viem";
 import { selectLiquidationRoute } from "./liquidation-selector.mjs";
 import { routeIds } from "./scout-route-policy.mjs";
 import { hintBinding, hintIsFresh } from "./agent-hints.mjs";
@@ -26,15 +26,15 @@ export const sniperPlanAbi = [...modularAbi.filter((item) => item.name !== "exec
   parseAbiItem(`function executePlan((bytes32 strategyId,uint64 version,address borrower,uint256 liquidationAmount,uint256 minCollateral,uint256 principal,uint256 costReserve,uint256 minNetSurplus,uint256 deadline,(${pool} pool,bool zeroForOne,uint256 amountIn,uint256 minOut,uint160 priceLimit)[] steps,bool sniperWon) plan) returns ((uint256 collateral,uint256 debt,uint256 netSurplus,uint256 donation))`),
   parseAbiItem("function sniper() view returns (address)")];
 
-// The Sniper address an executor pays on-chain, or null for an executor without one (it reverts on sniper()).
-// Any other failure, such as an RPC error, is thrown, so an unreachable node never passes for an older executor.
+// The Sniper address an executor pays on-chain, or null for an executor without one. The type is read from the deployed
+// code: only code that dispatches sniper() (PUSH4 of its selector) is asked for it. A failed read is thrown, never taken for
+// an older executor, because some RPC errors reach viem as reverts.
+const sniperDispatch = `63${toFunctionSelector("sniper()").slice(2)}`;
 export async function executorSniper(client, executor, blockNumber) {
-  try {
-    return await client.readContract({ address: executor, abi: sniperPlanAbi, functionName: "sniper", blockNumber });
-  } catch (error) {
-    if (error.walk?.((cause) => cause instanceof ContractFunctionRevertedError)) return null;
-    throw error;
-  }
+  const code = await client.getCode({ address: executor, blockNumber });
+  assert.ok(code && code !== "0x", `No contract at executor ${executor}`);
+  if (!code.toLowerCase().includes(sniperDispatch)) return null;
+  return client.readContract({ address: executor, abi: sniperPlanAbi, functionName: "sniper", blockNumber });
 }
 
 const adapterAbi = parseAbi(["function lender() view returns (address)", "function marketId() view returns (bytes32)",

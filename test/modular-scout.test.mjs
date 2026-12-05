@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { zeroAddress } from "viem";
-import { loadModularMarket, quoteModularSize, reviewModularPlan, selectModularSearch } from "../script/modular-scout.mjs";
+import { toFunctionSelector, zeroAddress } from "viem";
+import { executorSniper, loadModularMarket, modularAbi, sniperPlanAbi, quoteModularSize, reviewModularPlan, selectModularSearch } from "../script/modular-scout.mjs";
 import { createScoutRoutePolicy, routeIds } from "../script/scout-route-policy.mjs";
 
 const block = { number: 42n, timestamp: 1000n, hash: "pinned" };
@@ -136,12 +136,19 @@ test("Aave Scout checks the configured pool and token pair at one block", async 
   const key = { currency0: loan, currency1: collateral, fee: 500, tickSpacing: 10, hooks: zeroAddress };
   const args = { executor: address("4"), strategyId: `0x${"1".repeat(64)}`, salePool: key,
     alternativePool: { ...key, fee: 3000, tickSpacing: 60 }, block,
-    client: { readContract: async ({ functionName, blockNumber }) => {
-      assert.equal(blockNumber, block.number);
-      return { strategy: { loan, collateral, adapter: address("5"), enabled: true }, pool, approvedPools: true }[functionName];
-    } },
+    client: { getCode: async ({ blockNumber }) => { assert.equal(blockNumber, block.number); return "0x6080"; },
+      readContract: async ({ functionName, blockNumber }) => {
+        assert.equal(blockNumber, block.number);
+        return { strategy: { loan, collateral, adapter: address("5"), enabled: true }, pool, approvedPools: true }[functionName];
+      } },
   };
-  assert.equal((await loadModularMarket({ ...args, aave: { pool, loan, collateral } })).aave, true);
+  const older = await loadModularMarket({ ...args, aave: { pool, loan, collateral } });
+  assert.deepEqual([older.aave, older.sniper, older.abi], [true, null, modularAbi]);
+  // Code that dispatches sniper() is an executor with a Sniper payee: the plan carries sniperWon.
+  const sniperCode = `0x6080${"63" + toFunctionSelector("sniper()").slice(2)}`;
+  const withSniper = await loadModularMarket({ ...args, aave: { pool, loan, collateral }, client: { ...args.client, getCode: async () => sniperCode,
+    readContract: async (call) => call.functionName === "sniper" ? address("6") : args.client.readContract(call) } });
+  assert.deepEqual([withSniper.sniper, withSniper.abi], [address("6"), sniperPlanAbi]);
   await assert.rejects(loadModularMarket({ ...args, aave: { pool: address("9"), loan, collateral } }), /another Aave/);
   await assert.rejects(loadModularMarket({ ...args, aave: { pool, loan: collateral, collateral: loan } }), /another Aave/);
 });
@@ -243,4 +250,12 @@ test("the selected route names the agent that proposed it", async () => {
   assert.equal(await pick((route) => (route.steps[1]?.amountIn === 25n ? 40n : 10n)), "sniper");
   assert.equal(await pick((route) => (route.steps.length === 3 && route.steps[1].amountIn === 10n ? 40n : 10n)), "baseline");
   assert.equal(await pick(() => 10n), "baseline"); // a tie stays with the baseline
+});
+
+test("an RPC failure while reading the executor type is thrown, never taken for an older executor", async () => {
+  const sniperCode = `0x${"63" + toFunctionSelector("sniper()").slice(2)}`;
+  await assert.rejects(executorSniper({ getCode: async () => { throw new Error("upstream RPC unavailable"); } }, zeroAddress), /upstream RPC/);
+  // Even an error that viem reports as a revert, once the code dispatches sniper().
+  await assert.rejects(executorSniper({ getCode: async () => sniperCode, readContract: async () => { throw new Error("execution reverted"); } }, zeroAddress), /reverted/);
+  await assert.rejects(executorSniper({ getCode: async () => "0x" }, zeroAddress), /No contract/);
 });

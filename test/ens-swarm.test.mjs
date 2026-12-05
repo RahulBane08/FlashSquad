@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ContractFunctionRevertedError, decodeFunctionData, encodeAbiParameters, encodeEventTopics, parseAbi, toHex } from "viem";
+import { ContractFunctionRevertedError, decodeFunctionData, toFunctionSelector, encodeAbiParameters, encodeEventTopics, parseAbi, toHex } from "viem";
 import { packetToBytes } from "viem/ens";
 import { recordPayout, recordSettlement, traceSettlement, verifyAgentIdentity } from "../script/ens-directory.mjs";
 
@@ -46,17 +46,20 @@ function ens(addresses) {
   } };
   return { ensClient, wallet, stored, writes };
 }
-const chainClient = (receipts, paidScout = scout) => ({
+const olderCode = "0x6080";
+const sniperCode = `0x6080${"63" + toFunctionSelector("sniper()").slice(2)}`;
+const chainClient = (receipts, paidScout = scout, code = olderCode) => ({
+  getCode: async () => code,
   getChainId: async () => 84532,
   getTransactionReceipt: async ({ hash }) => receipts[hash],
   readContract: async ({ functionName, blockNumber }) => {
     assert.equal(blockNumber, 9n);
-    return { strategy: { loan: usdc }, recipients: [paidScout, risk, exec, treasury] }[functionName];
+    return { strategy: { loan: usdc }, recipients: [paidScout, risk, exec, treasury], sniper }[functionName];
   },
 });
 
 test("Sniper is discoverable by ENS but outside the executor-paid identity check", async () => {
-  const client = { readContract: async ({ functionName }) => {
+  const client = { getCode: async () => olderCode, readContract: async ({ functionName }) => {
     if (functionName === "sniper") throw new ContractFunctionRevertedError({ abi: [], functionName });
     return [scout, risk, exec, treasury];
   } };
@@ -145,7 +148,7 @@ const paidSettlement = (paidTo = sniper, eventAmount = 5n, transferAmount = 5n, 
 ] });
 
 test("an executor that pays the Sniper requires sniper.<namespace> to resolve to its Sniper payee", async () => {
-  const client = (payee) => ({ readContract: async ({ functionName }) => functionName === "sniper" ? payee : [scout, risk, exec, treasury] });
+  const client = (payee) => ({ getCode: async () => sniperCode, readContract: async ({ functionName }) => functionName === "sniper" ? payee : [scout, risk, exec, treasury] });
   const directory = await verifyAgentIdentity({ ensClient: ens({ scout, risk, exec, sniper }).ensClient, client: client(sniper), executor, namespace });
   assert.equal(directory.sniper.address, sniper);
   await assert.rejects(verifyAgentIdentity({ ensClient: ens({ scout, risk, exec }).ensClient, client: client(sniper), executor, namespace }),
@@ -153,7 +156,7 @@ test("an executor that pays the Sniper requires sniper.<namespace> to resolve to
   await assert.rejects(verifyAgentIdentity({ ensClient: ens({ scout, risk, exec, sniper: address("9") }).ensClient, client: client(sniper), executor, namespace }),
     /but the executor pays sniper/);
   // Any other failure of sniper() is not mistaken for an older executor.
-  const down = { readContract: async ({ functionName }) => { if (functionName === "sniper") throw new Error("socket hang up"); return [scout, risk, exec, treasury]; } };
+  const down = { getCode: async () => sniperCode, readContract: async ({ functionName }) => { if (functionName === "sniper") throw new Error("socket hang up"); return [scout, risk, exec, treasury]; } };
   await assert.rejects(verifyAgentIdentity({ ensClient: ens({ scout, risk, exec }).ensClient, client: down, executor, namespace }), /socket hang up/);
 });
 
@@ -174,7 +177,7 @@ test("a trace verifies an on-chain Sniper payment from the settlement alone", as
   const trace = async (receipt, winner = "sniper") => {
     const { ensClient, wallet } = ens({ scout, risk, exec, sniper });
     await recordSettlement({ ensClient, client: chainClient({}), wallet, namespace, receipt, winner });
-    return traceSettlement({ ensClient, namespace, settlement: settlementHash, client: chainClient({ [settlementHash]: receipt }) });
+    return traceSettlement({ ensClient, namespace, settlement: settlementHash, client: chainClient({ [settlementHash]: receipt }, scout, sniperCode) });
   };
   const good = await trace(paidSettlement());
   assert.deepEqual([good.verified, good.payout], [true, { hash: settlementHash, onchain: true, verified: true }]);
@@ -183,4 +186,15 @@ test("a trace verifies an on-chain Sniper payment from the settlement alone", as
   assert.equal((await trace(paidSettlement(sniper, 4n))).verified, false); // the event names another amount
   assert.equal((await trace(paidSettlement(sniper, 5n, 4n))).verified, false); // the transfer moved another amount
   assert.equal((await trace(paidSettlement(sniper, 5n, 5n, address("9")))).verified, false); // not the executor's event
+});
+
+test("on an executor with a Sniper payee, a Scout forward does not verify a Sniper win", async () => {
+  const { ensClient, wallet } = ens({ scout, risk, exec, sniper });
+  await recordSettlement({ ensClient, client: chainClient({}), wallet, namespace, receipt: settledReceipt, winner: "sniper" });
+  await recordPayout({ ensClient, wallet, namespace, chainId: 84532, payout: { settlement: settlementHash, hash: forwardHash, token: usdc, amount: "5" } });
+  const forward = { status: "success", blockNumber: 10n, transactionIndex: 0, logs: [encodeLog("Transfer", { from: scout, to: sniper, value: 5n }, usdc)] };
+  const receipts = { [settlementHash]: settledReceipt, [forwardHash]: forward };
+  const trace = (code) => traceSettlement({ ensClient, namespace, settlement: settlementHash, client: chainClient(receipts, scout, code) });
+  assert.equal((await trace(olderCode)).verified, true); // the same records verify on an executor without a Sniper payee
+  assert.deepEqual([(await trace(sniperCode)).verified, (await trace(sniperCode)).payout], [false, null]);
 });
