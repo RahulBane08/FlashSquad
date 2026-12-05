@@ -5,7 +5,7 @@
   },
   "fromBlock": "67805177",
   "quotePolicy": {
-    "executor": "0x27ed5ca81808249e3061cd739b0e0a6095c0f905",
+    "executor": "0x53cd1e3cf7c3bb613a7a31eba84f602de596c2d2",
     "strategyId": "0x22155c634b15d1d99cd3bbf889800c9e1812f097039b60d825ecbe69f8119792",
     "salePool": {
       "currency0": "0x4200000000000000000000000000000000000006",
@@ -53,10 +53,5 @@
       "donorFloor": "1000000000000000",
       "maxTransfer": "200000000000000"
     }
-  ],
-  "forward": {
-    "recipients": {
-      "sniper": "0xB3Ab83A4CA29625125Fb6f30c776eA4730E5Ae7a"
-    }
-  }
+  ]
 }

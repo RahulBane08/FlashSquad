@@ -1,7 +1,8 @@
 // Deploys the modular executor with a Sniper payee on Base Sepolia, next to the current one, and moves Aave strategy A onto it.
 // The governed account, recipients, pools and split stay the same. Dry run by default; --send writes.
 // Progress is saved after each step, so a rerun resumes instead of repeating transactions.
-// FLASHSQUAD_REDEPLOY_RPC and FLASHSQUAD_REDEPLOY_STATE point a rehearsal at a fork with its own progress file.
+// FLASHSQUAD_REDEPLOY_RPC and FLASHSQUAD_REDEPLOY_STATE point a rehearsal at a fork with its own progress file;
+// FLASHSQUAD_REDEPLOY_MAX_FEE_WEI raises the gas-price cap for a fork's default fees.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import {
@@ -27,7 +28,7 @@ const aavePool = getAddress("0x8bAB6d1b75f19e9eD9fCe8b9BD338844fF79aE27");
 const usdc = getAddress("0xba50Cd2A20f6DA35D788639E581bca8d0B5d4D5f");
 const weth = getAddress("0x4200000000000000000000000000000000000006");
 const strategyId = keccak256(stringToHex("FlashSquad Aave A: USDC debt, WETH collateral"));
-const maxFeePerGas = 50_000_000n; // 0.05 gwei
+const maxFeePerGas = BigInt(process.env.FLASHSQUAD_REDEPLOY_MAX_FEE_WEI ?? 50_000_000n); // 0.05 gwei; a fork rehearsal may raise it
 const configSelectors = ["registerStrategy", "setPoolPermission", "updateSplit", "setStrategyEnabled", "updateRebatePool"];
 
 const transport = http(rpc, { timeout: 30_000 });
