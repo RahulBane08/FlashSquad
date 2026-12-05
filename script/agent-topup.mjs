@@ -53,6 +53,8 @@ export async function runAgentTopup({ client, transport, chainId, loopback, exec
   const donor = getAddress(recipients[payoutRoles.indexOf(donorRole)]);
   const recipient = getAddress(recipients[payoutRoles.indexOf(recipientRole)]);
   assert.ok(donor !== recipient && donor !== zeroAddress && recipient !== zeroAddress, "Invalid on-chain agent addresses");
+  // The submission outbox owns the Executor's nonce, so no donor may share the Executor's address.
+  assert.ok(donor !== getAddress(recipients[payoutRoles.indexOf("executor")]), "Donor shares the Executor address");
   const token = asset === "payout" ? policy.loan : null;
   const balance = (address, blockNumber) => token
     ? client.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [address], blockNumber })
@@ -66,13 +68,16 @@ export async function runAgentTopup({ client, transport, chainId, loopback, exec
     const wallet = createWalletClient({ account, chain: anvil ? foundry : baseSepolia, transport });
     const request = token ? { address: token, abi: erc20Abi, functionName: "transfer", args: [recipient, proposal.amount] }
       : { to: recipient, value: proposal.amount };
+    // A donor transaction still pending (e.g. a receipt wait that timed out) may already fund the recipient: wait for it.
+    // The fee quote and the sent transaction use this same pending nonce, so the quoted size is the sent size.
+    const [nonce, confirmedNonce] = await Promise.all(["pending", "latest"].map((blockTag) =>
+      client.getTransactionCount({ address: donor, blockTag })));
+    if (nonce !== confirmedNonce) return { ...report, status: "DONOR_PENDING", nonce, confirmedNonce };
     const fees = await client.estimateFeesPerGas();
     if (feeCap !== undefined && fees.maxFeePerGas > feeCap) return { ...report, status: "FEE_CAP", maxFeePerGas: fees.maxFeePerGas };
     const gas = token ? await client.estimateContractGas({ ...request, account }) : await client.estimateGas({ ...request, account });
     // On Base the donor also pays L1 posting and operator fees on top of execution gas; reserve their upper bounds.
     let required = gas * fees.maxFeePerGas;
-    // The fee quote and the sent transaction use the same pending nonce, so the quoted size is the sent size.
-    const nonce = await client.getTransactionCount({ address: donor, blockTag: "pending" });
     if (chainId === baseSepolia.id) {
       const data = token ? encodeFunctionData(request) : undefined;
       const unsigned = serializeTransaction({ chainId, type: "eip1559", to: token ?? recipient, value: token ? 0n : proposal.amount,
@@ -95,6 +100,8 @@ export async function runAgentTopup({ client, transport, chainId, loopback, exec
       const events = parseEventLogs({ abi: erc20Abi, eventName: "Transfer",
         logs: receipt.logs.filter((log) => getAddress(log.address) === getAddress(token)) });
       assert.ok(events.some(({ args }) => args.from === donor && args.to === recipient && args.value === proposal.amount), hash);
+      // A token that charges the sender extra would break the donor floor; the donor must lose exactly the amount.
+      assert.equal(await balance(donor, receipt.blockNumber), donorBalance - proposal.amount, hash);
     }
     const after = await balance(recipient, receipt.blockNumber);
     assert.equal(after - recipientBalance, proposal.amount, hash);
