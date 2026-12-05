@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { createPublicClient, createWalletClient, erc20Abi, formatEther, getAddress, http, parseAbi, parseEther } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
+import { cappedTransport } from "./fee-cap.mjs";
 import { borrowUnits, edgeWithdrawWei, healthFactorBps, nextPhase } from "./aave-edge.mjs";
 
 const arg = (name, fallback) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split("=")[1] ?? fallback;
@@ -30,7 +31,8 @@ const maxFeePerGas = BigInt(process.env.FLASHSQUAD_ROUND_MAX_FEE_WEI ?? 50_000_0
 const borrowerGasFloor = parseEther("0.0001");
 const borrowerGasTopup = parseEther("0.0002");
 
-const transport = http(process.env.BASE_SEPOLIA_RPC_URL ?? "https://sepolia.base.org", { timeout: 30_000 });
+// Nothing above the cap is broadcast, whoever set the fee (viem, the node, or a Bloxchain SDK call).
+const transport = cappedTransport(http(process.env.BASE_SEPOLIA_RPC_URL ?? "https://sepolia.base.org", { timeout: 30_000 }), maxFeePerGas);
 const client = createPublicClient({ chain: baseSepolia, transport });
 const wallet = (key) => createWalletClient({ account: privateKeyToAccount(key), chain: baseSepolia, transport });
 const owner = wallet(JSON.parse(readFileSync(keyFile, "utf8")).owner);

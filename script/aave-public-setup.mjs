@@ -8,6 +8,7 @@ import { GuardController } from "@bloxchain/sdk";
 import { createPublicClient, createWalletClient, encodeFunctionData, erc20Abi, getAddress, http, keccak256, parseAbi, parseEther, stringToHex, toHex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
+import { cappedTransport } from "./fee-cap.mjs";
 import { signModularAction } from "./modular-governance.mjs";
 import { modularAbi } from "./modular-scout.mjs";
 
@@ -29,7 +30,8 @@ const amounts = {
   collateralA: parseEther("0.015"), collateralB: 25_000_000n, borrowerGas: parseEther("0.0002"),
 };
 
-const transport = http(process.env.BASE_SEPOLIA_RPC_URL ?? "https://sepolia.base.org", { timeout: 30_000 });
+// Nothing above the cap is broadcast, whoever set the fee (viem, the node, or a Bloxchain SDK call).
+const transport = cappedTransport(http(process.env.BASE_SEPOLIA_RPC_URL ?? "https://sepolia.base.org", { timeout: 30_000 }), maxFeePerGas);
 const client = createPublicClient({ chain: baseSepolia, transport });
 const keys = JSON.parse(readFileSync(keyFile, "utf8"));
 const wallet = (key) => createWalletClient({ account: privateKeyToAccount(key), chain: baseSepolia, transport });

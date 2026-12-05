@@ -15,6 +15,7 @@ import {
 import { createPublicClient, createWalletClient, encodeFunctionData, getAddress, http, keccak256, stringToHex, toFunctionSelector, toFunctionSignature } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
+import { cappedTransport } from "./fee-cap.mjs";
 import { signModularAction } from "./modular-governance.mjs";
 import { modularAbi } from "./modular-scout.mjs";
 
@@ -31,7 +32,8 @@ const strategyId = keccak256(stringToHex("FlashSquad Aave A: USDC debt, WETH col
 const maxFeePerGas = BigInt(process.env.FLASHSQUAD_REDEPLOY_MAX_FEE_WEI ?? 50_000_000n); // 0.05 gwei; a fork rehearsal may raise it
 const configSelectors = ["registerStrategy", "setPoolPermission", "updateSplit", "setStrategyEnabled", "updateRebatePool"];
 
-const transport = http(rpc, { timeout: 30_000 });
+// Nothing above the cap is broadcast, whoever set the fee (viem, the node, or a Bloxchain SDK call).
+const transport = cappedTransport(http(rpc, { timeout: 30_000 }), maxFeePerGas);
 const client = createPublicClient({ chain: baseSepolia, transport });
 assert.equal(await client.getChainId(), baseSepolia.id, "The RPC must serve Base Sepolia or a fork of it");
 const keys = JSON.parse(readFileSync(keyFile, "utf8"));
