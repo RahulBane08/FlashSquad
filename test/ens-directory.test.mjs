@@ -68,6 +68,10 @@ test("settlements in two payout assets keep separate ENS totals and ignore legac
   assert.deepEqual(read("scout", fixture), [`0x${"b".repeat(64)}`, "3", "70000000000000000", "900000000000000000"]);
   assert.deepEqual(read("exec", usdc).slice(1), ["2", "5", "80"]);
   assert.equal(stored["scout.flashsquad.eth"]["flashsquad.earned"], "35485");
+  // Literal record names, so a change to the key format cannot pass by also changing the helper.
+  assert.deepEqual(trackRecordKeys(84532, usdc), ["flashsquad.last-settlement", "flashsquad.settlements",
+    "flashsquad.earned:84532:0xba50cd2a20f6da35d788639e581bca8d0b5d4d5f", "flashsquad.lp-donated:84532:0xba50cd2a20f6da35d788639e581bca8d0b5d4d5f"]);
+  assert.equal(stored["scout.flashsquad.eth"]["flashsquad.earned:84532:0x4ad57a5253b95c38a3f1f37d1224f6faa3bfc58f"], "70000000000000000");
   await assert.rejects(recordSettlement({ ensClient, client, wallet, namespace: "flashsquad.eth", receipt: { ...settlement(`0x${"1".repeat(64)}`, "c", 1n, 1n), logs: [] } }), /No PlanSettled/);
 });
 
