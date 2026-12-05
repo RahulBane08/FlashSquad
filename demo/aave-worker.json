@@ -45,7 +45,7 @@
       "maxTransfer": "500000000000000"
     }
   ],
-  "payout": {
+  "forward": {
     "recipients": {
       "sniper": "0xB3Ab83A4CA29625125Fb6f30c776eA4730E5Ae7a"
     }

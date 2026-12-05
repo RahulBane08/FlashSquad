@@ -104,13 +104,14 @@ if (submit) {
   assert.ok(!config.ens?.trackRecord || keys.owner, "Add the ENS owner key to write the track record");
   const ensWriter = config.ens?.trackRecord && createWalletClient({ account: privateKeyToAccount(keys.owner), chain: sepolia, transport: ensTransport });
   // Opt-in Option A payout: the Scout wallet forwards the winning agent's share after each final settlement.
+  // The config key is `forward` because `payout` already names a settlement receipt in the demo records.
   let payout;
-  if (config.payout) {
-    const recipients = Object.fromEntries(Object.entries(config.payout.recipients ?? {}).map(([agent, address]) => {
+  if (config.forward) {
+    const recipients = Object.fromEntries(Object.entries(config.forward.recipients ?? {}).map(([agent, address]) => {
       assert.ok(["sniper"].includes(agent), `Unknown payout agent ${agent}`);
       return [agent, getAddress(address)];
     }));
-    assert.ok(Object.keys(recipients).length > 0 && keys.scout, "Add payout recipients and the Scout key to forward payouts");
+    assert.ok(Object.keys(recipients).length > 0 && keys.scout, "Add forward recipients and the Scout key to forward payouts");
     const account = privateKeyToAccount(keys.scout);
     assert.ok(![risk.account.address, exec.account.address].includes(account.address), "The Scout key must differ from Risk and Executor");
     // With ENS on, Sniper is paid only at the address its ENS name resolves to.
