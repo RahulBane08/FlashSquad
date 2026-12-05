@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { createPublicClient, createWalletClient, erc20Abi, getAddress, http, parseAbi, parseEventLogs, zeroAddress } from "viem";
+import { createPublicClient, createWalletClient, encodeFunctionData, erc20Abi, getAddress, http, parseAbi, parseEventLogs, serializeTransaction, size, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia, foundry } from "viem/chains";
 import { modularAbi } from "./modular-scout.mjs";
@@ -10,6 +10,8 @@ const agents = ["scout", "risk", "executor"];
 const payoutRoles = [...agents, "treasury"]; // order of recipients()
 const executorAbi = parseAbi(["function recipients() view returns (address scout,address risk,address executor,address treasury)"]);
 const min = (a, b) => a < b ? a : b;
+const gasPriceOracle = "0x420000000000000000000000000000000000000f";
+const oracleAbi = parseAbi(["function getL1FeeUpperBound(uint256 unsignedTxSize) view returns (uint256)", "function getOperatorFee(uint256 gasUsed) view returns (uint256)"]);
 
 // The treasury may fund an agent (it absorbs failed-attempt fees); only agents receive top-ups.
 export function checkTopupRoles(donorRole, recipientRole) {
@@ -67,7 +69,18 @@ export async function runAgentTopup({ client, transport, chainId, loopback, exec
     const fees = await client.estimateFeesPerGas();
     if (feeCap !== undefined && fees.maxFeePerGas > feeCap) return { ...report, status: "FEE_CAP", maxFeePerGas: fees.maxFeePerGas };
     const gas = token ? await client.estimateContractGas({ ...request, account }) : await client.estimateGas({ ...request, account });
-    const required = gas * fees.maxFeePerGas;
+    // On Base the donor also pays L1 posting and operator fees on top of execution gas; reserve their upper bounds.
+    let required = gas * fees.maxFeePerGas;
+    if (chainId === baseSepolia.id) {
+      const data = token ? encodeFunctionData(request) : undefined;
+      const unsigned = serializeTransaction({ chainId, type: "eip1559", to: token ?? recipient, value: token ? 0n : proposal.amount,
+        data, gas, nonce: 0, ...fees });
+      const [l1Fee, operatorFee] = await Promise.all([
+        client.readContract({ address: gasPriceOracle, abi: oracleAbi, functionName: "getL1FeeUpperBound", args: [BigInt(size(unsigned))] }),
+        client.readContract({ address: gasPriceOracle, abi: oracleAbi, functionName: "getOperatorFee", args: [gas] }),
+      ]);
+      required += l1Fee + operatorFee;
+    }
     const nativeBalance = await client.getBalance({ address: donor });
     assert.ok(nativeBalance >= required + (token ? 0n : limits.donorFloor + proposal.amount), "Donor would breach its gas reserve");
     assert.equal(await balance(donor), donorBalance, "Donor balance changed before transfer");

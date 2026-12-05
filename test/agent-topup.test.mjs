@@ -47,8 +47,11 @@ test("on Base Sepolia a top-up needs a fee cap and is skipped above it", async (
   const client = {
     getBlock: async () => ({ number: 7n }),
     getBalance: async ({ address }) => balances[address] ?? 0n,
-    readContract: async ({ functionName }) => functionName === "strategy"
-      ? { version: 1n, loan: `0x${"9".repeat(40)}` } : [`0x${"1".repeat(40)}`, `0x${"2".repeat(40)}`, executor, treasury],
+    readContract: async ({ functionName, args }) => functionName === "strategy"
+      ? { version: 1n, loan: `0x${"9".repeat(40)}` }
+      : functionName === "getL1FeeUpperBound" ? (assert.equal(args[0], 36n), 1_000n)
+      : functionName === "getOperatorFee" ? (assert.equal(args[0], 21_000n), 500n)
+      : [`0x${"1".repeat(40)}`, `0x${"2".repeat(40)}`, executor, treasury],
     estimateFeesPerGas: async () => ({ maxFeePerGas, maxPriorityFeePerGas: 1n }),
     estimateGas: async () => 21_000n,
     waitForTransactionReceipt: async ({ hash }) => ({ status: "success", blockNumber: 8n, hash }),
@@ -71,6 +74,11 @@ test("on Base Sepolia a top-up needs a fee cap and is skipped above it", async (
   const capped = await runAgentTopup({ ...rule, feeCap: 100n });
   assert.deepEqual([capped.status, capped.maxFeePerGas, sent.length], ["FEE_CAP", 101n, 0]);
   maxFeePerGas = 100n;
+  // Enough for execution gas + floor + amount (2,100,042 wei), short of the 1,500 wei Base posting and operator fees.
+  balances[treasury] = 2_100_042n + 1_000n;
+  await assert.rejects(runAgentTopup({ ...rule, feeCap: 100n }), /Donor would breach its gas reserve/);
+  assert.equal(sent.length, 0);
+  balances[treasury] = 10n ** 18n;
   const funded = await runAgentTopup({ ...rule, feeCap: 100n });
   assert.deepEqual([funded.status, funded.amount, funded.recipientBalanceAfter, sent.length], ["TOPUP_SENT", 12n, 17n, 1]);
   assert.deepEqual([parseTransaction(sent[0]).chainId, parseTransaction(sent[0]).maxFeePerGas], [84532, 100n]);
