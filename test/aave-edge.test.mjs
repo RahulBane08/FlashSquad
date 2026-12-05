@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { borrowUnits, edgeWithdrawWei, healthFactorBps, nextPhase } from "../script/aave-edge.mjs";
+import { borrowUnits, edgeWithdrawWei, healthFactorBps, isqrt, nextPhase, oracleSqrtPriceX96, repegSwap } from "../script/aave-edge.mjs";
 
 // Borrower A shape: WETH at $1300 (8-decimal base), liquidation threshold 85%, opened at max LTV 83.5%.
 const price = 1_300_00000000n;
@@ -54,4 +54,27 @@ test("the next phase comes from chain state, so a rerun after any crash resumes 
 test("the borrow takes 99.9% of the limit in debt-asset units", () => {
   // $10.855 available, USDC at $0.99977405, 6 decimals.
   assert.equal(borrowUnits({ availableBorrowsBase: debtBase, debtPriceBase: 99_977_405n, debtDecimals: 6 }), 10_846_595n);
+});
+
+test("isqrt is the floor square root", () => {
+  for (const [n, r] of [[0n, 0n], [1n, 1n], [3n, 1n], [4n, 2n], [15n, 3n], [16n, 4n], [10n ** 36n, 10n ** 18n], [10n ** 36n - 1n, 10n ** 18n - 1n]]) {
+    assert.equal(isqrt(n), r);
+  }
+});
+
+test("the oracle price maps to the pool's sqrtPriceX96 (WETH/USDC, 18/6 decimals)", () => {
+  // ETH $1317.89, USDC $0.99977405: pool price = 1318.19 USDC per WETH.
+  const sqrt = oracleSqrtPriceX96({ wethUsd: 131789442406n, usdcUsd: 99977405n });
+  const price = (Number(sqrt) / 2 ** 96) ** 2 * 1e12;
+  assert.ok(Math.abs(price - 131789442406 / 99977405) < 1e-6, String(price));
+  // A $1 ETH move changes it: the mapping reads the ETH price, not a constant.
+  assert.ok(oracleSqrtPriceX96({ wethUsd: 131889442406n, usdcUsd: 99977405n }) > sqrt);
+  // A dearer USDC lowers the WETH price in USDC.
+  assert.ok(oracleSqrtPriceX96({ wethUsd: 131789442406n, usdcUsd: 100077405n }) < sqrt);
+});
+
+test("the re-peg buys WETH when the pool is below the oracle, sells when above, and stops at the oracle", () => {
+  assert.deepEqual(repegSwap({ currentSqrtPriceX96: 99n, targetSqrtPriceX96: 100n }), { zeroForOne: false, sqrtPriceLimitX96: 100n });
+  assert.deepEqual(repegSwap({ currentSqrtPriceX96: 101n, targetSqrtPriceX96: 100n }), { zeroForOne: true, sqrtPriceLimitX96: 100n });
+  assert.equal(repegSwap({ currentSqrtPriceX96: 100n, targetSqrtPriceX96: 100n }), null);
 });

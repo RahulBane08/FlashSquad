@@ -33,3 +33,25 @@ export function nextPhase({ walletWei, collateralWei, collateralBase, roundColla
 export function borrowUnits({ availableBorrowsBase, debtPriceBase, debtDecimals, shareBps = 9_990n }) {
   return availableBorrowsBase * shareBps / BPS * 10n ** BigInt(debtDecimals) / debtPriceBase;
 }
+
+// Integer square root (floor) for bigint.
+export function isqrt(n) {
+  if (n < 0n) throw new Error("Negative square root");
+  if (n < 2n) return n;
+  let x = n, y = (x + 1n) / 2n;
+  while (y < x) { x = y; y = (x + n / x) / 2n; }
+  return x;
+}
+
+// Re-peg the sale pool to the oracle. Pool currency0 = WETH (18 decimals), currency1 = USDC (6 decimals), so the v4
+// price is USDC-units per WETH-unit: (wethUsd / usdcUsd) / 1e12, and sqrtPriceX96 = sqrt(price) * 2^96.
+export function oracleSqrtPriceX96({ wethUsd, usdcUsd }) {
+  return isqrt((wethUsd << 192n) / (usdcUsd * 10n ** 12n));
+}
+
+// The swap that moves the pool to the target and stops there: below the target, buy WETH with USDC (oneForZero);
+// above it, sell WETH. The limit is the target itself, so the swap can never overshoot.
+export function repegSwap({ currentSqrtPriceX96, targetSqrtPriceX96 }) {
+  if (currentSqrtPriceX96 === targetSqrtPriceX96) return null;
+  return { zeroForOne: currentSqrtPriceX96 > targetSqrtPriceX96, sqrtPriceLimitX96: targetSqrtPriceX96 };
+}
