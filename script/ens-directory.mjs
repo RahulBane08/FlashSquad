@@ -1,5 +1,5 @@
-import { getAddress, parseAbi } from "viem";
-import { normalize } from "viem/ens";
+import { encodeFunctionData, getAddress, parseAbi, parseEventLogs, toHex } from "viem";
+import { normalize, packetToBytes } from "viem/ens";
 
 export const agentRoles = Object.freeze({
   scout: "Compares liquidation routes on the same starting state.",
@@ -36,4 +36,42 @@ export async function verifyAgentIdentity({ ensClient, client, executor, namespa
     }
   }
   return directory;
+}
+
+const settledAbi = parseAbi([
+  "event PlanSettled(bytes32 indexed strategyId,uint64 version,address indexed borrower,uint256 principal,uint256 debt,uint256 donation,uint256 netSurplus,uint256 costReserve,uint256 eachAgent,uint256 treasuryPayout)",
+]);
+const resolverAbi = parseAbi(["function setText(bytes name,string key,string value)", "function multicall(bytes[] data) returns(bytes[])"]);
+export const trackRecordKeys = ["flashsquad.last-settlement", "flashsquad.settlements", "flashsquad.earned", "flashsquad.lp-donated"];
+
+// Adds one settlement to each agent's ENS track record. Totals are read back from ENS, so a missed write is not retried.
+export async function recordSettlement({ ensClient, wallet, namespace, receipt }) {
+  const [settled] = parseEventLogs({ abi: settledAbi, eventName: "PlanSettled", logs: receipt.logs });
+  if (!settled) throw new Error("No PlanSettled event in the settlement receipt");
+  const { eachAgent, donation } = settled.args;
+  const total = (text) => /^\d+$/.test(text ?? "") ? BigInt(text) : 0n;
+  const calls = await Promise.all(Object.keys(agentRoles).map(async (role) => {
+    const name = normalize(`${role}.${namespace}`);
+    const [, count, earned, donated] = await Promise.all(trackRecordKeys.map((key) => ensClient.getEnsText({ name, key })));
+    const values = [receipt.transactionHash, total(count) + 1n, total(earned) + eachAgent, total(donated) + donation];
+    return trackRecordKeys.map((key, index) => encodeFunctionData({
+      abi: resolverAbi, functionName: "setText", args: [toHex(packetToBytes(name)), key, String(values[index])],
+    }));
+  }));
+  const resolver = await ensClient.getEnsResolver({ name: normalize(`scout.${namespace}`) });
+  const hash = await wallet.writeContract({ address: resolver, abi: resolverAbi, functionName: "multicall", args: [calls.flat()] });
+  const written = await ensClient.waitForTransactionReceipt({ hash, timeout: 180_000 });
+  if (written.status !== "success") throw new Error(`ENS track-record write reverted (${hash})`);
+  return hash;
+}
+
+// Runs writes one at a time without making the caller wait; a failed write is reported, never thrown.
+export function createTrackRecorder(write, report) {
+  let queue = Promise.resolve();
+  return (hash) => {
+    queue = queue.then(() => write(hash))
+      .then((hash) => report({ status: "ENS_TRACK_RECORD", hash }))
+      .catch((error) => report({ status: "ENS_TRACK_RECORD_FAILED", error: error.shortMessage ?? error.message }));
+    return queue;
+  };
 }

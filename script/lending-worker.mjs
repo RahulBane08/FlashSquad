@@ -11,7 +11,7 @@ import { loadModularMarket, quoteModularSize, selectModularSearch, modularAbi } 
 import { signReviewedModularPlan } from "./modular-governance.mjs";
 import { createScoutRoutePolicy } from "./scout-route-policy.mjs";
 import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.mjs";
-import { verifyAgentIdentity } from "./ens-directory.mjs";
+import { createTrackRecorder, recordSettlement, verifyAgentIdentity } from "./ens-directory.mjs";
 import { checkTopupRoles, readTopupLimits, runAgentTopup } from "./agent-topup.mjs";
 
 const [filename, ...flags] = process.argv.slice(2);
@@ -47,10 +47,11 @@ const chainId = await client.getChainId();
 const chain = chainId === baseSepolia.id ? baseSepolia : chainId === foundry.id && loopback ? foundry : null;
 assert.ok(chain, "Use Base Sepolia or loopback Anvil");
 if (aave) assert.equal(chainId, baseSepolia.id, "Aave requires Base Sepolia or a fork of Base Sepolia");
+let ensClient;
+const ensTransport = http(process.env.SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com", { timeout: 20_000 });
 if (config.ens) {
   // Opt-in: the agents' ENS names on Ethereum Sepolia must name the addresses this executor pays.
-  const ensClient = createPublicClient({ chain: sepolia,
-    transport: http(process.env.SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com", { timeout: 20_000 }) });
+  ensClient = createPublicClient({ chain: sepolia, transport: ensTransport });
   assert.equal(await ensClient.getChainId(), sepolia.id, "ENS identity check requires an Ethereum Sepolia RPC");
   await verifyAgentIdentity({ ensClient, client, executor, namespace: config.ens.namespace });
 }
@@ -93,7 +94,10 @@ if (submit) {
     return { donorRole: rule.donorRole, recipientRole: rule.recipientRole, asset: rule.asset, limits: readTopupLimits(rule) };
   });
   assert.ok(funding.length === 0 || chain === foundry, "Agent funding transfers run on loopback Anvil only for now");
-  signer = { funding, keys, risk, exec, abi, feeCap, dailyLimit, scope: `${chainId}:${exec.account.address.toLowerCase()}`, outbox: openSubmissionOutbox(outboxFile) };
+  // Opt-in: after each settlement the ENS owner key adds it to the agents' text records on Ethereum Sepolia.
+  assert.ok(!config.ens?.trackRecord || keys.owner, "Add the ENS owner key to write the track record");
+  const ensWriter = config.ens?.trackRecord && createWalletClient({ account: privateKeyToAccount(keys.owner), chain: sepolia, transport: ensTransport });
+  signer = { funding, keys, ensWriter, risk, exec, abi, feeCap, dailyLimit, scope: `${chainId}:${exec.account.address.toLowerCase()}`, outbox: openSubmissionOutbox(outboxFile) };
 }
 
 const model = createScoutRoutePolicy();
@@ -116,8 +120,12 @@ let last;
 let stopping = false;
 for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => { stopping = true; });
 
-function recover(entry, block) {
-  return reconcileSubmission({
+const recordTrack = signer?.ensWriter && createTrackRecorder(
+  async (hash) => recordSettlement({ ensClient, wallet: signer.ensWriter, namespace: config.ens.namespace,
+    receipt: await client.getTransactionReceipt({ hash }) }), report);
+
+async function recover(entry, block) {
+  const outcome = await reconcileSubmission({
     client, outbox: signer.outbox, entry, blockTimestamp: block.timestamp,
     confirmed: chain === baseSepolia ? async (receipt) => {
       const safe = await client.getBlock({ blockTag: "safe" });
@@ -130,6 +138,9 @@ function recover(entry, block) {
       return terminal.length === 1 && terminal[0].statusName === "COMPLETED";
     },
   });
+  // Best-effort and not awaited: the settlement is already final in the outbox.
+  if (outcome.status === "SETTLED" && recordTrack) recordTrack(outcome.hash);
+  return outcome;
 }
 
 async function tick() {
