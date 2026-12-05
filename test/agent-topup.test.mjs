@@ -36,3 +36,42 @@ test("the worker's top-up step reads on-chain roles and refuses to send off Anvi
   assert.deepEqual([preview.donor, preview.recipient, preview.status, preview.amount], [treasury, executor, "TOPUP", 12n]);
   await assert.rejects(runAgentTopup({ ...rule, chainId: 84532, loopback: false, keys: {} }), /requires loopback Anvil/);
 });
+
+test("on Base Sepolia a top-up needs a fee cap and is skipped above it", async () => {
+  const { custom, keccak256, parseTransaction } = await import("viem");
+  const key = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+  const treasury = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
+  const executor = `0x${"3".repeat(40)}`;
+  const balances = { [executor]: 5n, [treasury]: 10n ** 18n };
+  let maxFeePerGas = 0n;
+  const client = {
+    getBlock: async () => ({ number: 7n }),
+    getBalance: async ({ address }) => balances[address] ?? 0n,
+    readContract: async ({ functionName }) => functionName === "strategy"
+      ? { version: 1n, loan: `0x${"9".repeat(40)}` } : [`0x${"1".repeat(40)}`, `0x${"2".repeat(40)}`, executor, treasury],
+    estimateFeesPerGas: async () => ({ maxFeePerGas, maxPriorityFeePerGas: 1n }),
+    estimateGas: async () => 21_000n,
+    waitForTransactionReceipt: async ({ hash }) => ({ status: "success", blockNumber: 8n, hash }),
+  };
+  const sent = [];
+  const transport = custom({ request: async ({ method, params }) => {
+    if (method === "eth_chainId") return "0x14a34";
+    if (method === "eth_getTransactionCount") return "0x0";
+    if (method === "eth_sendRawTransaction") {
+      sent.push(params[0]);
+      balances[executor] += 12n;
+      return keccak256(params[0]);
+    }
+    throw new Error(`unexpected ${method}`);
+  } });
+  const rule = { client, transport, chainId: 84532, loopback: false, executor: `0x${"8".repeat(40)}`, strategyId: `0x${"a".repeat(64)}`,
+    donorRole: "treasury", recipientRole: "executor", asset: "native", limits, keys: { treasury: key } };
+  await assert.rejects(runAgentTopup(rule), /Base Sepolia with a fee cap/);
+  maxFeePerGas = 101n;
+  const capped = await runAgentTopup({ ...rule, feeCap: 100n });
+  assert.deepEqual([capped.status, capped.maxFeePerGas, sent.length], ["FEE_CAP", 101n, 0]);
+  maxFeePerGas = 100n;
+  const funded = await runAgentTopup({ ...rule, feeCap: 100n });
+  assert.deepEqual([funded.status, funded.amount, funded.recipientBalanceAfter, sent.length], ["TOPUP_SENT", 12n, 17n, 1]);
+  assert.deepEqual([parseTransaction(sent[0]).chainId, parseTransaction(sent[0]).maxFeePerGas], [84532, 100n]);
+});

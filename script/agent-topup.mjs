@@ -34,12 +34,14 @@ export function readTopupLimits(config) {
   }));
 }
 
-// Reads both balances, plans the top-up and, with keys on loopback Anvil, sends and verifies it.
-export async function runAgentTopup({ client, transport, chainId, loopback, executor, strategyId, donorRole, recipientRole, asset, limits, keys }) {
+// Reads both balances, plans the top-up and, with keys, sends and verifies it: on loopback Anvil, or on Base Sepolia under a fee cap.
+export async function runAgentTopup({ client, transport, chainId, loopback, executor, strategyId, donorRole, recipientRole, asset, limits, keys, feeCap }) {
   checkTopupRoles(donorRole, recipientRole);
   assert.ok(asset === "payout" || asset === "native", "Choose the strategy payout token or native gas");
   assert.match(strategyId, /^0x[0-9a-f]{64}$/i, "Invalid strategy ID");
-  assert.ok(!keys || (chainId === foundry.id && loopback), "Sending a top-up requires loopback Anvil");
+  const anvil = chainId === foundry.id && loopback;
+  assert.ok(!keys || anvil || (chainId === baseSepolia.id && typeof feeCap === "bigint" && feeCap > 0n),
+    "Sending a top-up requires loopback Anvil, or Base Sepolia with a fee cap");
   const blockNumber = (await client.getBlock({ blockTag: "latest" })).number;
   const [policy, recipients] = await Promise.all([
     client.readContract({ address: executor, abi: modularAbi, functionName: "strategy", args: [strategyId], blockNumber }),
@@ -59,10 +61,11 @@ export async function runAgentTopup({ client, transport, chainId, loopback, exec
   if (keys && proposal.amount > 0n) {
     const account = privateKeyToAccount(keys[donorRole]);
     assert.equal(account.address, donor, "Donor key does not match the on-chain payout role");
-    const wallet = createWalletClient({ account, chain: foundry, transport });
+    const wallet = createWalletClient({ account, chain: anvil ? foundry : baseSepolia, transport });
     const request = token ? { address: token, abi: erc20Abi, functionName: "transfer", args: [recipient, proposal.amount] }
       : { to: recipient, value: proposal.amount };
     const fees = await client.estimateFeesPerGas();
+    if (feeCap !== undefined && fees.maxFeePerGas > feeCap) return { ...report, status: "FEE_CAP", maxFeePerGas: fees.maxFeePerGas };
     const gas = token ? await client.estimateContractGas({ ...request, account }) : await client.estimateGas({ ...request, account });
     const required = gas * fees.maxFeePerGas;
     const nativeBalance = await client.getBalance({ address: donor });
@@ -85,10 +88,15 @@ export async function runAgentTopup({ client, transport, chainId, loopback, exec
   return report;
 }
 
+function readFeeCap(config) {
+  assert.ok(typeof config.maxFeePerGasWei === "string" && /^[1-9]\d{0,20}$/.test(config.maxFeePerGasWei), "Set maxFeePerGasWei to send a top-up");
+  return BigInt(config.maxFeePerGasWei);
+}
+
 async function main() {
   const [filename, mode] = process.argv.slice(2);
-  assert.ok(filename && (process.argv.length === 3 || (process.argv.length === 4 && mode === "--apply-local")),
-    "Pass a top-up JSON file with optional --apply-local");
+  assert.ok(filename && (process.argv.length === 3 || (process.argv.length === 4 && ["--apply-local", "--apply"].includes(mode))),
+    "Pass a top-up JSON file with optional --apply-local (Anvil) or --apply (Base Sepolia, needs maxFeePerGasWei)");
   const config = JSON.parse(await readFile(filename, "utf8"));
   const limits = readTopupLimits(config);
   const url = new URL(process.env.FLASHSQUAD_AGENT_RPC_URL ?? "http://127.0.0.1:8545");
@@ -99,8 +107,9 @@ async function main() {
   const chainId = await client.getChainId();
   assert.ok(chainId === baseSepolia.id || (chainId === foundry.id && loopback), "Use Base Sepolia or loopback Anvil");
   assert.ok(mode !== "--apply-local" || (chainId === foundry.id && loopback), "Sending a top-up requires loopback Anvil");
+  const feeCap = mode === "--apply" ? readFeeCap(config) : undefined;
   let keys;
-  if (mode === "--apply-local") {
+  if (mode) {
     const path = process.env.FLASHSQUAD_AGENT_KEYS;
     assert.ok(path, "Set FLASHSQUAD_AGENT_KEYS to an owner-only file with the donor key");
     const info = await stat(path);
@@ -108,7 +117,7 @@ async function main() {
     keys = JSON.parse(await readFile(path, "utf8"));
   }
   const report = await runAgentTopup({ client, transport, chainId, loopback, executor: config.executor, strategyId: config.strategyId,
-    donorRole: config.donorRole, recipientRole: config.recipientRole, asset: config.asset, limits, keys });
+    donorRole: config.donorRole, recipientRole: config.recipientRole, asset: config.asset, limits, keys, feeCap });
   console.log(JSON.stringify(report, (_, value) => typeof value === "bigint" ? value.toString() : value));
 }
 

@@ -93,7 +93,6 @@ if (submit) {
     assert.ok(keys[rule.donorRole], `Add the ${rule.donorRole} key to fund agents`);
     return { donorRole: rule.donorRole, recipientRole: rule.recipientRole, asset: rule.asset, limits: readTopupLimits(rule) };
   });
-  assert.ok(funding.length === 0 || chain === foundry, "Agent funding transfers run on loopback Anvil only for now");
   // Opt-in: after each settlement the ENS owner key adds it to the agents' text records on Ethereum Sepolia.
   assert.ok(!config.ens?.trackRecord || keys.owner, "Add the ENS owner key to write the track record");
   const ensWriter = config.ens?.trackRecord && createWalletClient({ account: privateKeyToAccount(keys.owner), chain: sepolia, transport: ensTransport });
@@ -153,7 +152,7 @@ async function tick() {
   if (block.hash === last || block.number < fromBlock) return;
   for (const rule of signer?.funding ?? []) {
     const topup = await runAgentTopup({ client, transport, chainId, loopback, executor, strategyId: quotePolicy.strategyId,
-      ...rule, keys: signer.keys });
+      ...rule, keys: signer.keys, feeCap: signer.feeCap });
     if (topup.status !== "FUNDED") report({ status: "AGENT_FUNDING", rule: `${rule.donorRole}->${rule.recipientRole}`, ...topup });
   }
   const stable = chain === foundry || replayBlock !== null ? block : await client.getBlock({ blockTag: "finalized" });
