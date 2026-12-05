@@ -12,7 +12,7 @@ import { signReviewedModularPlan } from "./modular-governance.mjs";
 import { createScoutRoutePolicy } from "./scout-route-policy.mjs";
 import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.mjs";
 import { createTrackRecorder, recordSettlement, verifyAgentIdentity } from "./ens-directory.mjs";
-import { checkTopupRoles, readTopupLimits, runAgentTopup } from "./agent-topup.mjs";
+import { checkTopupRoles, readTopupLimits, runAgentTopup, runFundingRules } from "./agent-topup.mjs";
 
 const [filename, ...flags] = process.argv.slice(2);
 const replayFlags = flags.filter((flag) => /^--at-block=\d+$/.test(flag));
@@ -150,11 +150,8 @@ async function tick() {
     return;
   }
   if (block.hash === last || block.number < fromBlock) return;
-  for (const rule of signer?.funding ?? []) {
-    const topup = await runAgentTopup({ client, transport, chainId, loopback, executor, strategyId: quotePolicy.strategyId,
-      ...rule, keys: signer.keys, feeCap: signer.feeCap });
-    if (topup.status !== "FUNDED") report({ status: "AGENT_FUNDING", rule: `${rule.donorRole}->${rule.recipientRole}`, ...topup });
-  }
+  await runFundingRules(signer?.funding ?? [], (rule) => runAgentTopup({ client, transport, chainId, loopback, executor,
+    strategyId: quotePolicy.strategyId, ...rule, keys: signer.keys, feeCap: signer.feeCap }), report);
   const stable = chain === foundry || replayBlock !== null ? block : await client.getBlock({ blockTag: "finalized" });
   if (stable.number >= cursor) {
     finalized = await discoverBorrowers({ ...source, fromBlock: cursor, block: stable, known: finalized });

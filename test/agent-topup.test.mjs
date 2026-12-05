@@ -75,3 +75,17 @@ test("on Base Sepolia a top-up needs a fee cap and is skipped above it", async (
   assert.deepEqual([funded.status, funded.amount, funded.recipientBalanceAfter, sent.length], ["TOPUP_SENT", 12n, 17n, 1]);
   assert.deepEqual([parseTransaction(sent[0]).chainId, parseTransaction(sent[0]).maxFeePerGas], [84532, 100n]);
 });
+
+test("a failing funding rule is reported and later rules and the scan still run", async () => {
+  const { runFundingRules } = await import("../script/agent-topup.mjs");
+  const reports = [];
+  const ran = [];
+  const rules = [{ donorRole: "treasury", recipientRole: "executor" }, { donorRole: "scout", recipientRole: "risk" }];
+  await runFundingRules(rules, async (rule) => {
+    ran.push(rule.donorRole);
+    if (rule.donorRole === "treasury") throw new Error("Donor would breach its gas reserve");
+    return { status: "FUNDED", amount: 0n };
+  }, (value) => reports.push(value));
+  assert.deepEqual(ran, ["treasury", "scout"]);
+  assert.deepEqual(reports, [{ status: "AGENT_FUNDING_FAILED", rule: "treasury->executor", error: "Donor would breach its gas reserve" }]);
+});

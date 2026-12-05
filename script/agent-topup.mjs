@@ -93,6 +93,19 @@ function readFeeCap(config) {
   return BigInt(config.maxFeePerGasWei);
 }
 
+// Runs every funding rule; a failed rule is reported and never stops the caller's scan.
+export async function runFundingRules(rules, run, report) {
+  for (const rule of rules) {
+    const label = `${rule.donorRole}->${rule.recipientRole}`;
+    try {
+      const topup = await run(rule);
+      if (topup.status !== "FUNDED") report({ status: "AGENT_FUNDING", rule: label, ...topup });
+    } catch (error) {
+      report({ status: "AGENT_FUNDING_FAILED", rule: label, error: error.shortMessage ?? error.message });
+    }
+  }
+}
+
 async function main() {
   const [filename, mode] = process.argv.slice(2);
   assert.ok(filename && (process.argv.length === 3 || (process.argv.length === 4 && ["--apply-local", "--apply"].includes(mode))),
