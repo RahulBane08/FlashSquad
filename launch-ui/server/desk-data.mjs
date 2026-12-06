@@ -8,9 +8,9 @@ const format = (value, token) => formatUnits(BigInt(value), token.decimals);
 const recentLimit = 40;
 
 const routeReasons = {
-  direct: "The worker selected the liquidation alone: no arbitrage leg beat it after costs.",
-  "sale-first": "The worker added an arbitrage leg that buys in the sale pool and sells in the alternative pool.",
-  "alternative-first": "The worker added an arbitrage leg that buys in the alternative pool and sells in the sale pool.",
+  direct: "The desk selected the liquidation alone: no arbitrage leg beat it after costs.",
+  "sale-first": "The desk added an arbitrage leg that buys in the sale pool and sells in the alternative pool.",
+  "alternative-first": "The desk added an arbitrage leg that buys in the alternative pool and sells in the sale pool.",
 };
 const inferenceSuggestions = {
   sniper: ["Sniper inference kept the selected route.", "Sniper inference changed the selected route."],
@@ -74,7 +74,7 @@ function captureView(record, workerCapture) {
     routes: {},
     ...(record.pool ? { rebate_pool: record.pool } : {}),
     ...(record.plan ? { min_surplus: { amount: format(record.plan.minimum, loan), token } } : {}),
-    sniper: { outcome: winner === "sniper" ? "proposed_better" : null, summary: "Inference and rejected quotes come from the worker feed, which has no record of this capture." },
+    sniper: { outcome: winner === "sniper" ? "proposed_better" : null, summary: "Inference and rejected quotes come from the agent feed, which has no record of this capture." },
     risk: { decision: "approved", reason: "The governed executor settled the approved plan." },
     executor: {
       state: "confirmed", block, tx_hash: hash,
@@ -99,7 +99,7 @@ function captureView(record, workerCapture) {
   view.selection_reason = routeReasons[workerRoute.routeId];
   view.sniper = {
     outcome: inference.changedRoute ? "proposed_better" : null,
-    summary: "The worker recorded the route estimates and selection.",
+    summary: "The desk recorded the route estimates and selection.",
     inference: inference.ran ? {
       ran: true, changed_route: inference.changedRoute, model: "Llama 3.3 70B · Workers AI",
       suggestion: inferenceSuggestions[inference.source][inference.changedRoute ? 1 : 0],

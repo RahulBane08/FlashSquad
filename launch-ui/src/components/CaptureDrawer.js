@@ -14,7 +14,7 @@ const Block = ({ title, children, testid }) => (
 );
 
 const Health = ({ hf }) => {
-  if (hf == null) return <p className="text-sm text-[var(--ink-2)]" data-testid="drawer-health-factor">Health factor is recorded by the Scout worker at discovery, and the worker feed has no record of this capture.</p>;
+  if (hf == null) return <p className="text-sm text-[var(--ink-2)]" data-testid="drawer-health-factor">Health factor is recorded by the Scout agent at discovery, and the worker feed has no record of this capture.</p>;
   const pct = Math.min(100, Math.max(0, ((hf - 0.9) / 0.2) * 100));
   return (
     <div data-testid="drawer-health-factor">

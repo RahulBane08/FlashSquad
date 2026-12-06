@@ -7,15 +7,15 @@ const tag = { real_market: "Real market", route_combined: "Route", route_alone: 
 
 // Pinned from the full on-chain history on every refresh, so rare settlements never scroll off the desk.
 export const Notable = ({ notable, captureIds, onOpen, explorer = "https://sepolia.basescan.org" }) => {
-  if (!notable?.length) return null;
   return (
     <section id="notable" className="relative py-24 md:py-36 border-t border-[var(--line)]" data-testid="notable-section">
       <div className="max-w-[1440px] mx-auto px-5 md:px-10">
         <SectionHead index="★" kicker="Notable settlements" title={<>Worth<br />a look</>}>
-          Pinned automatically from the full on-chain history: every liquidation on the real Aave market, the latest win of each route, and the latest change proposed by the Steward (our AI strategy agent) that the chain held until a human operator decided.
+          Pinned automatically from the full on-chain history: up to four recent liquidations on the real Aave market, the latest Morpho win of each route, and the latest approved and cancelled on-chain holds of changes proposed by the Steward, our AI strategy agent.
         </SectionHead>
         <div className="border-t border-[var(--line)]">
-          {notable.map((row, i) => {
+          {!notable?.length && <p className="text-sm text-[var(--ink-2)] py-10" data-testid="notable-empty">No notable activity yet.</p>}
+          {(notable ?? []).map((row, i) => {
             const openable = captureIds.has(row.id);
             return (
               <Reveal key={`${row.kind}-${row.tx_hash}`} delay={i * 0.04}>
