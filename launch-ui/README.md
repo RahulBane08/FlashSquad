@@ -36,7 +36,7 @@ The FlashSquad Aave and Morpho workers append this feed to `~/.flashsquad/teleme
 {"chainId":84532,"market":"Morpho","kind":"no_opportunity","ts":"2026-12-05T20:00:00.000Z"}
 ```
 
-Supported markets are `Morpho` and `Aave v3`. Activity kinds are `scan`, `no_opportunity`, `eligible`, `model_proposed`, `model_skipped`, `approved`, and `rejected`. The optional `opportunity` is 32 lowercase hex characters. When present, the newest event is kept for each opportunity and kind. The optional `transaction` is a 32-byte hex hash prefixed by `0x`.
+Supported markets are `Morpho` and `Aave v3`. Activity kinds are `scan`, `no_opportunity`, `eligible`, `model_proposed`, `model_skipped`, `approved`, `rejected`, and `risk_explained` (Risk's one-sentence AI explanation, in `summary`). The optional `opportunity` is 32 lowercase hex characters. When present, the newest event is kept for each opportunity and kind. The optional `transaction` is a 32-byte hex hash prefixed by `0x`.
 
 ```json
 {"chainId":84532,"market":"Morpho","kind":"capture","ts":"2026-12-05T20:00:01.000Z","opportunity":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","transaction":"0xabababababababababababababababababababababababababababababababab","capture":{"healthFactorBps":"10020","token":{"symbol":"USDC","decimals":6},"baselineQuote":"170100000","combinedQuote":"273600000","route":{"mode":"LIQUIDATION_PLUS_ARB","routeId":"sale-first"},"inference":{"ran":true,"changedRoute":true,"source":"sniper"},"winner":"sniper"}}

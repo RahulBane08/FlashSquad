@@ -15,6 +15,8 @@ import { hintBinding, opportunityKey } from "./agent-hints.mjs";
 import { createBackgroundAgent, createScoutPriorityPolicy, createSniperPolicy, planCandidates, scoutHints, scoutInputKey,
   sniperHints, sniperInputKey } from "./swarm.mjs";
 import { createWorkersAi, routeIds } from "./scout-route-policy.mjs";
+import { meterAgent, usageRecorder } from "./inference-usage.mjs";
+import { createLiveRiskExplainer, riskFacts } from "./risk-explanation.mjs";
 import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.mjs";
 import { createTrackRecorder, recordPayout, recordSettlement, verifyAgentIdentity } from "./ens-directory.mjs";
 import { checkTopupRoles, readTopupLimits, runAgentTopup, runFundingRules } from "./agent-topup.mjs";
@@ -131,16 +133,25 @@ if (submit) {
   signer = { onchainSniper, payout, funding, keys, ensWriter, risk, exec, abi, feeCap, dailyLimit, scope: `${chainId}:${exec.account.address.toLowerCase()}`, outbox: openSubmissionOutbox(outboxFile) };
 }
 
-const ai = createWorkersAi();
+// Each AI agent's model calls are metered for inference billing (script/inference-billing.mjs).
+const ai = createWorkersAi(process.env, fetch, Date.now, usageRecorder({ market: aave ? "Aave v3" : "Morpho" }));
 // Scout ranks liquidatable positions in the background; the tick never waits for it.
-const scoutPolicy = createScoutPriorityPolicy(ai);
+const scoutPolicy = createScoutPriorityPolicy(meterAgent(ai, "scout"));
 const scout = scoutPolicy && createBackgroundAgent({ produce: scoutPolicy, keyOf: scoutInputKey,
   onError: (error) => report({ status: "SCOUT_AGENT_FAILED", error: error?.message ?? String(error) }) });
 // Sniper sizes an extra arbitrage leg from the pool gap, also in the background.
 const reportSniperFailure = (error) => report({ status: "SNIPER_AGENT_FAILED", error: error?.message ?? String(error) });
-const sniperPolicy = createSniperPolicy(ai);
+const sniperPolicy = createSniperPolicy(meterAgent(ai, "sniper"));
 const sniper = sniperPolicy && createBackgroundAgent({ produce: sniperPolicy, keyOf: sniperInputKey,
   onError: reportSniperFailure });
+// Risk explains each decision in one sentence, in the background: the settlement never waits for it.
+const riskExplainer = createLiveRiskExplainer(meterAgent(ai, "risk"));
+const explainRisk = (opportunity, facts) => {
+  if (!riskExplainer) return;
+  // Stamped with the decision time, so a slow explanation never displaces a newer decision's on the desk.
+  const now = new Date();
+  riskExplainer(riskFacts(facts)).then((summary) => { if (summary) emit("risk_explained", { opportunity, summary, now }); }).catch(() => {});
+};
 const report = (value) => console.log(JSON.stringify({ chainId, ...value }, (_, item) => typeof item === "bigint" ? String(item) : item));
 let captureToken;
 let payoutToken;
@@ -342,6 +353,7 @@ async function tick() {
     if (!envelope) {
       last = block.hash;
       emit("rejected", { opportunity: opportunityOf(best.trade.borrower) });
+      explainRisk(opportunityOf(best.trade.borrower), { decision: "rejected", review, mode: best.mode, winner: best.agent });
       report({ status: "RISK_REJECTED", review });
       return;
     }
@@ -379,6 +391,7 @@ async function tick() {
       if ((outcome.status === "SETTLED" || outcome.status === "REJECTED") && outcome.finalized) {
         emit(outcome.status === "SETTLED" ? "approved" : "rejected", { opportunity, transaction: outcome.hash });
         if (outcome.status === "SETTLED" && outcome.hash) telemetry.settleCapture({ opportunity, transaction: outcome.hash });
+        if (outcome.status === "SETTLED") explainRisk(opportunity, { decision: "approved", review, mode: best.mode, winner: best.agent });
       } else if (outcome.status !== "SETTLED" && outcome.status !== "REJECTED") {
         emit("approved", { opportunity });
       }

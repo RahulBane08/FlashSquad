@@ -6,7 +6,8 @@ import { dirname } from "node:path";
 import { sniperSizeBps } from "./swarm.mjs";
 
 const markets = ["Morpho", "Aave v3"];
-const kinds = ["scan", "no_opportunity", "eligible", "model_proposed", "model_skipped", "approved", "rejected", "capture"];
+const kinds = ["scan", "no_opportunity", "eligible", "model_proposed", "model_skipped", "approved", "rejected", "capture", "risk_explained"];
+const riskSummary = /^[A-Za-z ,.;:'()-]{12,220}$/;
 const winners = ["baseline", "scout", "sniper"];
 const decimalQuote = /^-?\d{1,40}$/;
 const captureKeys = ["healthFactorBps", "token", "baselineQuote", "combinedQuote", "route", "inference", "winner"];
@@ -128,7 +129,7 @@ export function buildCapture({ healthFactorBps, token, best, hints, candidates, 
 }
 
 export function telemetryEvent(fields) {
-  const { chainId, market, kind, opportunity, transaction, capture, now } = fields;
+  const { chainId, market, kind, opportunity, transaction, capture, summary, now } = fields;
   assert.ok(Number.isInteger(chainId) && chainId > 0, "Invalid chain ID");
   assert.ok(markets.includes(market), "Invalid market");
   assert.ok(kinds.includes(kind), "Invalid event kind");
@@ -177,6 +178,12 @@ export function telemetryEvent(fields) {
     event.capture = capture;
   } else {
     assert.ok(!("capture" in fields), "Capture data requires the capture kind");
+  }
+  if (kind === "risk_explained") {
+    assert.ok(opportunity !== undefined && typeof summary === "string" && riskSummary.test(summary), "Invalid Risk explanation");
+    event.summary = summary;
+  } else {
+    assert.ok(!("summary" in fields), "A summary requires the risk_explained kind");
   }
   return event;
 }

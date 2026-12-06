@@ -85,3 +85,35 @@ export function createRiskExplainer(env = process.env, fetchModel = fetch) {
     return cache.get(scenario);
   };
 }
+
+// Live: after each decision, Risk explains it in one plain sentence on the shared Workers AI client (metered and billed
+// to Risk). Facts in, sentence out; the sentence may not add numbers, so the decision itself stays deterministic and
+// on chain. Returns null when there is no model, it fails, or the sentence breaks the rules: then nothing is shown.
+export const summaryPattern = /^[A-Za-z ,.;:'()-]{12,220}$/;
+export function createLiveRiskExplainer(ai) {
+  if (!ai) return null;
+  const schema = { type: "object", properties: { summary: { type: "string" } }, required: ["summary"], additionalProperties: false };
+  return async (facts) => {
+    const answer = await ai({
+      system: "You are the Risk agent of a liquidation desk. You re-simulated a liquidation plan and decided whether to sign it. "
+        + "Explain your decision to a reader in one plain-English sentence in the first person. Use only the supplied facts. "
+        + "No numbers, digits, symbols, addresses, guarantees or advice. Return JSON with key summary.",
+      user: facts, schema, maxTokens: 80, timeoutMs: 15_000,
+    });
+    const summary = typeof answer?.result?.summary === "string" ? answer.result.summary.trim() : "";
+    return summaryPattern.test(summary) ? summary : null;
+  };
+}
+
+// The facts Risk explains, from its review and the route that won. Plain words only, never raw numbers.
+export function riskFacts({ decision, review, mode, winner }) {
+  const reasons = { EXPIRED: "the plan's deadline passed before it could be signed" };
+  return {
+    decision,
+    route: mode === "combined" ? "liquidation plus an arbitrage swap" : "liquidation alone",
+    proposedBy: winner === "sniper" ? "the Sniper agent" : winner === "scout" ? "the Scout agent" : "the rules baseline",
+    ...(decision === "approved"
+      ? { why: "the simulation at the current block left a surplus above the minimum, so I signed it and it settled" }
+      : { why: reasons[review?.reason] ?? "the simulation at the current block failed a check, so I did not sign it" }),
+  };
+}

@@ -14,9 +14,12 @@ const messages = {
   steward_held: ["steward", "The Steward's change is held for the operator."],
   steward_rejected: ["steward", "The chain rejected the Steward's change."],
   steward_allowed: ["steward", "The chain allowed the Steward's change."],
+  risk_explained: ["risk", "Risk explained its decision."],
 };
+// Risk's one-sentence explanation (a Workers AI model): letters and plain punctuation only, never numbers or markup.
+const riskSummary = /^[A-Za-z ,.;:'()-]{12,220}$/;
 const allowedMarkets = new Set(["Morpho", "Aave v3"]);
-const allowedKeys = new Set(["chainId", "market", "kind", "ts", "opportunity", "transaction", "capture"]);
+const allowedKeys = new Set(["chainId", "market", "kind", "ts", "opportunity", "transaction", "capture", "summary"]);
 const safeHash = /^0x[0-9a-f]{64}$/i;
 const opportunityId = /^[0-9a-f]{32}$/;
 const quote = /^-?\d{1,40}$/;
@@ -121,6 +124,7 @@ export function parseTelemetry(lines, now = Date.now()) {
       if (isCapture) {
         if (!validCapture(item.capture) || (Object.hasOwn(item, "transaction") && !transaction)) continue;
       } else if (!Object.hasOwn(messages, item.kind) || Object.hasOwn(item, "capture")) continue;
+      if (item.kind === "risk_explained" ? !item.opportunity || !matches(item.summary, riskSummary) : Object.hasOwn(item, "summary")) continue;
       const time = typeof item.ts === "string" && Date.parse(item.ts);
       // A capture describes a settlement that stays on the desk, so it keeps its detail at any age; activity is 24 h.
       if (!time || time > now + 5_000 || (!isCapture && time < now - 86_400_000)) continue;
@@ -134,7 +138,7 @@ export function parseTelemetry(lines, now = Date.now()) {
       const [agent, message] = messages[item.kind];
       keepNewest(events, id, {
         ts, agent, kind: item.kind,
-        message: `${item.market} · ${message}`,
+        message: item.kind === "risk_explained" ? `${item.market} · Risk (AI): ${item.summary}` : `${item.market} · ${message}`,
         transaction,
       });
     }
