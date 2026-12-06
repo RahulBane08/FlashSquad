@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +17,8 @@ export { setImmediate as nextTick };
 
 async function runWorker(t, { enabled = true, warmError } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "lending-worker-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  // A queued telemetry write can land during cleanup.
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }));
   const config = join(dir, "worker.json");
   await writeFile(config, JSON.stringify({ aave: { loan, collateral }, fromBlock: "1", quotePolicy: {
     executor, strategyId: `0x${"a".repeat(64)}`, salePool: pool(500), alternativePool: pool(2500),
@@ -77,22 +78,46 @@ async function runWorker(t, { enabled = true, warmError } = {}) {
     return nextResolve(specifier, context);
   } });
   const interruptListeners = process.listeners("SIGINT");
+  // The worker writes telemetry: keep it in this test's directory, never in the operator's live feed.
+  const feed = join(dir, "telemetry.ndjson");
+  const previousFeed = process.env.FLASHSQUAD_TELEMETRY;
+  process.env.FLASHSQUAD_TELEMETRY = feed;
   try {
     await import(`${worker.href}?fixture=${encodeURIComponent(dir)}`);
     failWarmRead?.(warmError);
     await setImmediate();
   } finally {
+    if (previousFeed === undefined) delete process.env.FLASHSQUAD_TELEMETRY;
+    else process.env.FLASHSQUAD_TELEMETRY = previousFeed;
     hooks.deregister();
     process.argv = argv;
     for (const listener of process.listeners("SIGINT")) {
       if (!interruptListeners.includes(listener)) process.removeListener("SIGINT", listener);
     }
   }
-  return { reports, marketReads };
+  return { reports, marketReads, feed };
+}
+
+// Telemetry writes are queued off the tick; wait briefly for them to land.
+async function readFeed(feed) {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      const lines = (await readFile(feed, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+      if (lines.some(({ kind }) => kind === "model_proposed")) return lines;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return [];
 }
 
 test("the first liquidatable tick uses the Sniper hint from the preceding NO_CANDIDATE tick", async (t) => {
-  const { reports } = await runWorker(t);
+  const { reports, feed } = await runWorker(t);
+  const events = await readFeed(feed);
+  assert.deepEqual(events.map(({ kind }) => kind), ["scan", "no_opportunity", "scan", "eligible", "model_proposed"]);
+  assert.ok(events.every(({ market, chainId }) => market === "Aave v3" && chainId === 84532));
+  const ids = events.filter(({ opportunity }) => opportunity).map(({ opportunity }) => opportunity);
+  assert.equal(ids.length, 2);
+  assert.equal(ids[0], ids[1]);
   assert.deepEqual(reports.map(({ status, blockNumber }) => [status, blockNumber]), [["NO_CANDIDATE", "1"], ["QUOTED", "2"]]);
   const { discovery, quote } = reports[1];
   assert.equal(discovery.source, "sniper");
