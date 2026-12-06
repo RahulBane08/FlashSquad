@@ -23,6 +23,16 @@ const capture = {
   inference: { ran: true, changedRoute: true, source: "sniper" }, winner: "sniper",
 };
 const captureFields = { ...fields, kind: "capture", opportunity, capture };
+const withSniperDetails = {
+  ...capture, token: { symbol: "DEMO_USDC", decimals: 6 },
+  baselineQuote: "128970000", combinedQuote: "181340000",
+  considered: [
+    { route: "liquidation_only", quote: "128970000", selected: false },
+    { route: "combined", quote: "181340000", selected: true },
+  ],
+  proposal: { agent: "sniper", routeId: "alternative-first", sizeBps: 20000 },
+  reason: "Liquidation + arbitrage 181.34 beat liquidation alone 128.97 by 52.37 DEMO_USDC",
+};
 
 async function sinkPath(t) {
   const dir = await mkdtemp(join(tmpdir(), "telemetry-test-"));
@@ -120,6 +130,10 @@ const invalidCaptures = [
   ["unknown inference key", { capture: { ...capture, inference: { ...capture.inference, extra: true } } }, /Invalid capture inference/],
   ["invalid winner", { capture: { ...capture, winner: "rules" } }, /Invalid capture winner/],
   ["capture on scan", { kind: "scan" }, /Capture data requires the capture kind/],
+  ["an overlong selection reason", { capture: { ...withSniperDetails, reason: "a".repeat(161) } }, /Invalid selection reason/],
+  ["an invalid selection reason", { capture: { ...withSniperDetails, reason: "Quote\n" } }, /Invalid selection reason/],
+  ["a numeric considered quote", { capture: { ...withSniperDetails,
+    considered: [{ ...withSniperDetails.considered[0], quote: 128970000 }, withSniperDetails.considered[1]] } }, /Invalid considered quotes/],
 ];
 for (const [name, overrides, error] of invalidCaptures) {
   test(`rejects ${name}`, () => {
@@ -128,20 +142,44 @@ for (const [name, overrides, error] of invalidCaptures) {
 }
 
 test("builds capture quotes and inference metadata for sniper and baseline winners", () => {
-  const best = { mode: capture.route.mode, expectedNet: 20n, addedNet: 38n, alternativeNet: 999n,
+  const best = { mode: capture.route.mode, expectedNet: 181340000n, addedNet: 52370000n, alternativeNet: 999n,
     trade: { routeId: "sale-first" }, agent: "sniper" };
-  const inputs = { healthFactorBps: 9750n, token: capture.token, best, hints: [{}], candidates: [{ agent: "baseline" }] };
-  assert.deepEqual(buildCapture(inputs), capture);
+  const proposal = { routeId: "alternative-first", sizeBps: 20000, observedBlock: 42n };
+  const inputs = { healthFactorBps: 9750n, token: withSniperDetails.token, best, hints: [{}], candidates: [{ agent: "baseline" }] };
+  assert.deepEqual(buildCapture({ ...inputs, proposal }), withSniperDetails);
 
   const route = { mode: "LIQUIDATION_ALONE", routeId: "direct" };
-  const baseline = { ...best, mode: route.mode, expectedNet: 23n, addedNet: 0n, alternativeNet: -5n,
+  const baseline = { ...best, mode: route.mode, expectedNet: 161260000n, addedNet: 0n, alternativeNet: 160410000n,
     trade: { routeId: "direct" }, agent: "baseline" };
-  const expected = { ...capture, baselineQuote: "23", combinedQuote: "-5", route,
-    inference: { ran: true, changedRoute: false, source: "rules" }, winner: "baseline" };
+  const expected = { ...withSniperDetails, baselineQuote: "161260000", combinedQuote: "160410000", route,
+    inference: { ran: true, changedRoute: false, source: "rules" }, winner: "baseline",
+    considered: [
+      { route: "liquidation_only", quote: "161260000", selected: true },
+      { route: "combined", quote: "160410000", selected: false },
+    ],
+    proposal: null, reason: "The arbitrage leg added nothing: liquidation alone 161.26 vs 160.41 combined",
+  };
   assert.deepEqual(buildCapture({ ...inputs, best: baseline, hints: [], candidates: [{ agent: "scout" }] }), expected);
   assert.deepEqual(buildCapture({ ...inputs, best: { ...baseline, alternativeNet: null }, hints: [] }), {
     ...expected, combinedQuote: null, inference: { ...expected.inference, ran: false },
+    considered: [expected.considered[0]], reason: "Liquidation alone was the only quote at 161.26 DEMO_USDC",
   });
+});
+
+test("writes and settles the full Sniper details within the line limit", async (t) => {
+  const path = await sinkPath(t);
+  const telemetry = createTelemetry({ path });
+  telemetry.emit({ ...captureFields, capture: withSniperDetails });
+  telemetry.emit({ ...captureFields, capture: { ...withSniperDetails, healthFactorBps: "1".repeat(4096) } });
+  telemetry.settleCapture({ opportunity, transaction });
+  await telemetry.flush();
+  const lines = (await readFile(path, "utf8")).trimEnd().split("\n");
+  assert.equal(lines.length, 2);
+  for (const line of lines) {
+    assert.ok(Buffer.byteLength(line + "\n") < 4096);
+    assert.deepEqual(JSON.parse(line).capture, withSniperDetails);
+  }
+  assert.equal(JSON.parse(lines[1]).transaction, transaction);
 });
 
 test("finds the latest matching capture amid malformed and unrelated lines", () => {

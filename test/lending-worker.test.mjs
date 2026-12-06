@@ -214,6 +214,12 @@ test("a submitted Sniper capture uses startup token metadata and links an immedi
     healthFactorBps: "9000", token: { symbol: "LOAN", decimals: 6 }, baselineQuote: "10", combinedQuote: "50",
     route: { mode: "LIQUIDATION_PLUS_ARB", routeId: "sale-first" },
     inference: { ran: true, changedRoute: true, source: "sniper" }, winner: "sniper",
+    considered: [
+      { route: "liquidation_only", quote: "10", selected: false },
+      { route: "combined", quote: "50", selected: true },
+    ],
+    proposal: { agent: "sniper", routeId: "sale-first", sizeBps: 40000 },
+    reason: "Liquidation + arbitrage 0.00 beat liquidation alone 0.00 by less than 0.01 LOAN",
   });
 });
 

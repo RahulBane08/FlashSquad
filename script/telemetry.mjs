@@ -3,11 +3,15 @@ import { createHash } from "node:crypto";
 import { appendFile, mkdir, open, rename as renameFile, stat as statFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
+import { sniperSizeBps } from "./swarm.mjs";
 
 const markets = ["Morpho", "Aave v3"];
 const kinds = ["scan", "no_opportunity", "eligible", "model_proposed", "model_skipped", "approved", "rejected", "capture"];
 const winners = ["baseline", "scout", "sniper"];
 const decimalQuote = /^-?\d{1,40}$/;
+const captureKeys = ["healthFactorBps", "token", "baselineQuote", "combinedQuote", "route", "inference", "winner"];
+const inferenceKeys = ["considered", "proposal", "reason"];
+const lineLimit = 4096;
 const tailBytes = 512 * 1024;
 const hasKeys = (value, keys) => value && typeof value === "object" && !Array.isArray(value)
   && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
@@ -77,13 +81,36 @@ export function recoveredEvent({ id, outcome, marketOf }) {
     opportunity: safeOpportunityId({ ...parsed, market }), transaction: outcome.hash };
 }
 
-export function buildCapture({ healthFactorBps, token, best, hints, candidates }) {
+function quoteAmount(value, decimals) {
+  const scale = 10n ** BigInt(decimals);
+  const cents = ((value < 0n ? -value : value) * 100n + scale / 2n) / scale;
+  return `${value < 0n ? "-" : ""}${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`;
+}
+
+function selectionReason(baseline, combined, selectedCombined, token) {
+  const amount = (value) => quoteAmount(value, token.decimals);
+  const base = amount(baseline);
+  if (combined == null) return `Liquidation alone was the only quote at ${base} ${token.symbol}`;
+  const alternative = amount(combined);
+  if (!selectedCombined) return `The arbitrage leg added nothing: liquidation alone ${base} vs ${alternative} combined`;
+  const margin = amount(combined - baseline);
+  const difference = margin === "0.00" ? "less than 0.01" : margin;
+  const comparison = `Liquidation + arbitrage ${alternative} beat liquidation alone ${base}`;
+  const reason = `${comparison} by ${difference} ${token.symbol}`;
+  return reason.length <= 160 ? reason : `${comparison} ${token.symbol}`;
+}
+
+export function buildCapture({ healthFactorBps, token, best, hints, candidates, proposal }) {
+  const selectedCombined = best.mode === "LIQUIDATION_PLUS_ARB";
+  const baseline = best.expectedNet - best.addedNet;
+  const combined = selectedCombined ? best.expectedNet : best.alternativeNet ?? null;
+  const baselineQuote = String(baseline);
+  const combinedQuote = combined === null ? null : String(combined);
   return {
     healthFactorBps: String(healthFactorBps),
     token,
-    baselineQuote: String(best.expectedNet - best.addedNet),
-    combinedQuote: best.mode === "LIQUIDATION_PLUS_ARB" ? String(best.expectedNet)
-      : best.alternativeNet == null ? null : String(best.alternativeNet),
+    baselineQuote,
+    combinedQuote,
     route: { mode: best.mode, routeId: best.trade.routeId },
     inference: {
       ran: hints.length > 0 || candidates.some((candidate) => candidate.agent !== "baseline"),
@@ -91,6 +118,12 @@ export function buildCapture({ healthFactorBps, token, best, hints, candidates }
       source: best.agent === "baseline" ? "rules" : best.agent,
     },
     winner: best.agent,
+    considered: [
+      { route: "liquidation_only", quote: baselineQuote, selected: !selectedCombined },
+      ...(combinedQuote === null ? [] : [{ route: "combined", quote: combinedQuote, selected: selectedCombined }]),
+    ],
+    proposal: proposal ? { agent: "sniper", routeId: proposal.routeId, sizeBps: proposal.sizeBps } : null,
+    reason: selectionReason(baseline, combined, selectedCombined, token),
   };
 }
 
@@ -112,8 +145,8 @@ export function telemetryEvent(fields) {
     assert.ok(opportunity !== undefined, "Capture requires an opportunity ID");
     assert.ok(Object.keys(fields).every((key) =>
       ["chainId", "market", "kind", "opportunity", "transaction", "capture", "now"].includes(key)), "Invalid capture event fields");
-    assert.ok(hasKeys(capture, ["healthFactorBps", "token", "baselineQuote", "combinedQuote", "route", "inference", "winner"]),
-      "Invalid capture fields");
+    const legacy = hasKeys(capture, captureKeys);
+    assert.ok(legacy || hasKeys(capture, [...captureKeys, ...inferenceKeys]), "Invalid capture fields");
     const { healthFactorBps, token, baselineQuote, combinedQuote, route, inference, winner } = capture;
     assert.match(healthFactorBps, /^\d+$/, "Invalid capture health factor");
     assert.ok(isCaptureToken(token), "Invalid capture token");
@@ -126,6 +159,21 @@ export function telemetryEvent(fields) {
       && typeof inference.ran === "boolean" && typeof inference.changedRoute === "boolean"
       && ["sniper", "scout", "rules"].includes(inference.source), "Invalid capture inference");
     assert.ok(winners.includes(winner), "Invalid capture winner");
+    if (!legacy) {
+      const { considered, proposal, reason } = capture;
+      assert.ok(Array.isArray(considered) && considered.length >= 1 && considered.length <= 2
+        && considered.every((entry) => hasKeys(entry, ["route", "quote", "selected"])
+          && ["liquidation_only", "combined"].includes(entry.route)
+          && typeof entry.quote === "string" && decimalQuote.test(entry.quote)
+          && typeof entry.selected === "boolean")
+        && new Set(considered.map((entry) => entry.route)).size === considered.length
+        && considered.filter((entry) => entry.selected).length === 1, "Invalid considered quotes");
+      assert.ok(proposal === null || (hasKeys(proposal, ["agent", "routeId", "sizeBps"]) && proposal.agent === "sniper"
+        && ["sale-first", "alternative-first"].includes(proposal.routeId)
+        && sniperSizeBps.includes(proposal.sizeBps)), "Invalid sniper proposal");
+      assert.ok(typeof reason === "string" && reason.length >= 1 && reason.length <= 160
+        && !/[^A-Za-z0-9 .,:+\-·()_%]/.test(reason), "Invalid selection reason");
+    }
     event.capture = capture;
   } else {
     assert.ok(!("capture" in fields), "Capture data requires the capture kind");
@@ -169,6 +217,8 @@ export function createTelemetry({
   let queue = Promise.resolve();
   let directoryReady = false;
   async function write(line) {
+    const bytes = Buffer.byteLength(line);
+    if (bytes >= lineLimit) return;
     if (!directoryReady) {
       await mkdir(dirname(path), { recursive: true, mode: 0o700 });
       directoryReady = true;
@@ -179,7 +229,7 @@ export function createTelemetry({
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
     }
-    if (current.size + Buffer.byteLength(line) > maxBytes) {
+    if (current.size + bytes > maxBytes) {
       try {
         // Both workers share the file: if the other already rotated it, the inode changed and this one must not
         // rename the fresh file over the archive.

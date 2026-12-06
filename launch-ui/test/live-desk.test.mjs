@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDeskCache } from "../server/index-cache.mjs";
 import { buildDeskSnapshot } from "../server/desk-data.mjs";
-import { readTelemetry } from "../server/telemetry.mjs";
+import { parseTelemetry, readTelemetry } from "../server/telemetry.mjs";
 
 const hex = (value) => "0x" + Number(value).toString(16).padStart(64, "0");
 const first = 100n;
@@ -23,6 +23,15 @@ const captureEvent = {
     route: { mode: "LIQUIDATION_PLUS_ARB", routeId: "sale-first" },
     inference: { ran: true, changedRoute: true, source: "sniper" }, winner: "sniper",
   },
+};
+const sniperCapture = {
+  ...captureEvent.capture,
+  considered: [
+    { route: "liquidation_only", quote: "170100000", selected: false },
+    { route: "combined", quote: "273600000", selected: true },
+  ],
+  proposal: { agent: "sniper", routeId: "alternative-first", sizeBps: 20000 },
+  reason: "Liquidation + arbitrage 273.60 beat liquidation alone 170.10 by 103.50 USDC",
 };
 
 async function telemetryFile(t, records) {
@@ -194,6 +203,31 @@ test("reads a 4096-byte capture without adding it to activity", async (t) => {
   assert.equal(telemetry.updated_at, timestamp);
 });
 
+test("threads a settled capture's Sniper details into the desk snapshot", () => {
+  const event = { ...captureEvent, capture: sniperCapture };
+  const telemetry = parseTelemetry([JSON.stringify(event)], Date.parse(later));
+  assert.deepEqual(telemetry.captures, { [event.transaction]: event });
+  const [view] = buildDeskSnapshot([capture(rawLog(first))], {}, telemetry, {}).captures;
+  assert.deepEqual(view.sniper.considered, [
+    { route: "liquidation_only", amount: "170.1", selected: false },
+    { route: "combined", amount: "273.6", selected: true },
+  ]);
+  assert.deepEqual(view.sniper.proposal, sniperCapture.proposal);
+  assert.equal(view.sniper.reason, sniperCapture.reason);
+});
+
+test("reads a single considered quote with no Sniper proposal", () => {
+  const event = { ...captureEvent, capture: { ...sniperCapture, combinedQuote: null,
+    route: { mode: "LIQUIDATION_ALONE", routeId: "direct" },
+    considered: [{ ...sniperCapture.considered[0], selected: true }],
+    proposal: null, reason: "Liquidation alone was the only quote at 170.10 USDC" } };
+  const telemetry = parseTelemetry([JSON.stringify(event)], Date.parse(later));
+  assert.deepEqual(telemetry.captures, { [event.transaction]: event });
+  const [view] = buildDeskSnapshot([capture(rawLog(first))], {}, telemetry, {}).captures;
+  assert.equal(view.sniper.proposal, null);
+  assert.equal(view.sniper.considered.length, 1);
+});
+
 for (const [reason, invalid] of [
   ["unknown top-level key", { ...scan, secret: "must-not-leak" }],
   ["line over 4096 bytes", JSON.stringify(captureEvent).padEnd(4097)],
@@ -205,6 +239,13 @@ for (const [reason, invalid] of [
   ["extra capture key", { ...captureEvent, capture: { ...captureEvent.capture, extra: true } }],
   ["invalid route mode", { ...captureEvent, capture: { ...captureEvent.capture, route: { ...captureEvent.capture.route, mode: "bad" } } }],
   ["invalid token decimals", { ...captureEvent, capture: { ...captureEvent.capture, token: { symbol: "USDC", decimals: 37 } } }],
+  ["an overlong selection reason", { ...captureEvent, capture: { ...sniperCapture, reason: "a".repeat(161) } }],
+  ["an invalid selection reason", { ...captureEvent, capture: { ...sniperCapture, reason: "Quote\n" } }],
+  ["a string selected flag", { ...captureEvent, capture: { ...sniperCapture,
+    considered: [sniperCapture.considered[0], { ...sniperCapture.considered[1], selected: "true" }] } }],
+  ["a partial Sniper capture", { ...captureEvent, capture: { ...sniperCapture, proposal: undefined } }],
+  ["a wrong-typed Sniper size", { ...captureEvent, capture: { ...sniperCapture,
+    proposal: { ...sniperCapture.proposal, sizeBps: "20000" } } }],
 ]) {
   test(`rejects telemetry with ${reason}`, async (t) => {
     const path = await telemetryFile(t, [invalid]);
@@ -257,6 +298,7 @@ test("enriches only the matching receipt and retains its token label", async (t)
     ran: true, changed_route: true, model: "Llama 3.3 70B · Workers AI",
     suggestion: "Sniper inference changed the selected route.",
   });
+  for (const key of ["considered", "proposal", "reason"]) assert.equal(Object.hasOwn(enriched.sniper, key), false);
 
   const differentDecimals = { ...matched, loan: { ...matched.loan, decimals: 18 } };
   assert.deepEqual(buildDeskSnapshot([differentDecimals], {}, telemetry, {}).captures,

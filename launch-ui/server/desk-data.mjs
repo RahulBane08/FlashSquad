@@ -87,7 +87,7 @@ function captureView(record, workerCapture) {
   // Quotes are base units: enrich only when the worker's decimals are the receipt token's decimals.
   if (!workerCapture || workerCapture.token.decimals !== loan.decimals) return view;
 
-  const { healthFactorBps, baselineQuote, combinedQuote, route: workerRoute, inference } = workerCapture;
+  const { healthFactorBps, baselineQuote, combinedQuote, route: workerRoute, inference, considered, proposal, reason } = workerCapture;
   const routeQuote = (quote) => ({ surplus: Number(format(quote, loan)), legs: null, gas_eth: null });
   view.borrower.health_factor = Number(healthFactorBps) / 10_000;
   view.routes = {
@@ -103,6 +103,11 @@ function captureView(record, workerCapture) {
       ran: true, changed_route: inference.changedRoute, model: "Llama 3.3 70B · Workers AI",
       suggestion: inferenceSuggestions[inference.source][inference.changedRoute ? 1 : 0],
     } : undefined,
+    ...(considered && {
+      considered: considered.map(({ route, quote, selected }) => ({ route, amount: format(quote, loan), selected })),
+      proposal,
+      reason,
+    }),
   };
   return view;
 }

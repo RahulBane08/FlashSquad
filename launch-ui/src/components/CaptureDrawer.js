@@ -88,6 +88,33 @@ const SwapLegs = ({ legs }) => (
   </ol>
 );
 
+const quoteFormatter = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const SniperDetails = ({ considered, proposal, reason, token }) => (
+  <div className="space-y-4">
+    <ul className="divide-y divide-[var(--line)] border-y border-[var(--line)]" data-testid="drawer-considered-quotes">
+      {considered.map(({ route, amount, selected }) => {
+        const negative = amount.startsWith("-");
+        return (
+          <li key={route} className={`flex items-center justify-between gap-3 py-2.5 ${selected ? "" : "opacity-60"}`}>
+            <span className="text-sm">
+              {route === "combined" ? "Liquidation + arbitrage" : "Liquidation alone"}
+              <span className="block font-mono text-[11px] text-[var(--ink-2)]">{selected ? "selected" : "rejected"}</span>
+            </span>
+            <span className="font-mono text-sm" style={{ color: negative ? "var(--bad)" : "var(--risk)" }}>
+              {negative ? "−" : "+"}{quoteFormatter.format(negative ? amount.slice(1) : amount)} {token}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+    {proposal && <div className="font-mono text-xs" data-testid="drawer-sniper-proposal">
+      <Fact label="Sniper proposal">{proposal.routeId} · {proposal.sizeBps / 100}% of configured input</Fact>
+    </div>}
+    <p className="text-sm text-[var(--ink-2)]" data-testid="drawer-sniper-reason">{reason}</p>
+  </div>
+);
+
 const TrackCard = ({ title, children }) => (
   <div className="border border-[var(--line)] p-4 space-y-2">
     <h3 className="font-display font-bold text-xl">{title}</h3>
@@ -206,7 +233,7 @@ const Body = ({ c, explorer, onReplay }) => {
           : `On-chain min surplus: ${minSurplus}`}</div>
       </Block>
       <Block title="03 · Sniper inference" testid="drawer-inference">
-        {inf?.ran ? (
+        {c.sniper?.considered ? <SniperDetails {...c.sniper} token={token} /> : inf?.ran ? (
           <div className="flex gap-3">
             <Cpu size={18} className="shrink-0 mt-0.5" style={{ color: AGENT_COLOR.sniper }} />
             <div>

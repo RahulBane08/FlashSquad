@@ -23,13 +23,30 @@ const quote = /^-?\d{1,40}$/;
 const healthFactor = /^\d{1,12}$/;
 const symbol = /^[A-Za-z0-9.\-_ ]{1,16}$/;
 const scanKinds = new Set(["scan", "eligible", "no_opportunity"]);
+const captureKeys = ["healthFactorBps", "token", "baselineQuote", "combinedQuote", "route", "inference", "winner"];
+const inferenceKeys = ["considered", "proposal", "reason"];
 
 const matches = (value, pattern) => typeof value === "string" && pattern.test(value);
 const hasKeys = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value)
   && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 
+function validSniperDetails({ considered, proposal, reason }) {
+  return Array.isArray(considered) && considered.length >= 1 && considered.length <= 2
+    && considered.every((entry) => hasKeys(entry, ["route", "quote", "selected"])
+      && ["liquidation_only", "combined"].includes(entry.route) && matches(entry.quote, quote)
+      && typeof entry.selected === "boolean")
+    && new Set(considered.map((entry) => entry.route)).size === considered.length
+    && considered.filter((entry) => entry.selected).length === 1
+    && (proposal === null || (hasKeys(proposal, ["agent", "routeId", "sizeBps"]) && proposal.agent === "sniper"
+      && ["sale-first", "alternative-first"].includes(proposal.routeId)
+      && [5000, 20000, 40000].includes(proposal.sizeBps)))
+    && typeof reason === "string" && reason.length >= 1 && reason.length <= 160
+    && !/[^A-Za-z0-9 .,:+\-·()_%]/.test(reason);
+}
+
 function validCapture(value) {
-  if (!hasKeys(value, ["healthFactorBps", "token", "baselineQuote", "combinedQuote", "route", "inference", "winner"])) return false;
+  const legacy = hasKeys(value, captureKeys);
+  if (!legacy && !hasKeys(value, [...captureKeys, ...inferenceKeys])) return false;
   const { healthFactorBps, token, baselineQuote, combinedQuote, route, inference, winner } = value;
   return matches(healthFactorBps, healthFactor)
     && matches(baselineQuote, quote) && (combinedQuote === null || matches(combinedQuote, quote))
@@ -41,7 +58,8 @@ function validCapture(value) {
     && hasKeys(inference, ["ran", "changedRoute", "source"])
     && typeof inference.ran === "boolean" && typeof inference.changedRoute === "boolean"
     && ["sniper", "scout", "rules"].includes(inference.source)
-    && ["baseline", "scout", "sniper"].includes(winner);
+    && ["baseline", "scout", "sniper"].includes(winner)
+    && (legacy || validSniperDetails(value));
 }
 
 function keepNewest(records, key, record) {

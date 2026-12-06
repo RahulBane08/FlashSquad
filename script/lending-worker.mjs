@@ -290,7 +290,8 @@ async function tick() {
     hints: scoutHints(scout?.latest(scoutInput), scoutInput) });
   const signal = sniper ? await readPoolSignal(context) : null;
   if (signal) sniper.observe(signal);
-  const hints = sniperHints(signal && sniper.latest(signal), signal, costs.arbInput);
+  const proposal = signal && sniper.latest(signal);
+  const hints = sniperHints(proposal, signal, costs.arbInput);
   const modelProposed = new Map();
   for (const { borrower, agent } of candidates) {
     modelProposed.set(borrower, hints.length > 0 || agent !== "baseline" || modelProposed.get(borrower) === true);
@@ -368,7 +369,7 @@ async function tick() {
           const buy = best.trade.steps[1];
           const routeId = !buy ? "direct" : buy.pool === context.keys[0] ? "sale-first" : "alternative-first";
           const capture = buildCapture({ healthFactorBps: health.get(best.trade.borrower), token: captureToken,
-            best: { ...best, trade: { ...best.trade, routeId } }, hints, candidates });
+            best: { ...best, trade: { ...best.trade, routeId } }, hints, candidates, proposal });
           emit("capture", { opportunity, capture });
         }
       } catch {}
