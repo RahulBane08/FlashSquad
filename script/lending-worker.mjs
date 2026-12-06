@@ -3,14 +3,14 @@ import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { readInnerOutcomes } from "@bloxchain/sdk";
-import { createPublicClient, createWalletClient, encodeFunctionData, getAddress, http, zeroAddress } from "viem";
+import { createPublicClient, createWalletClient, encodeFunctionData, erc20Abi, getAddress, http, parseAbiItem, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia, foundry, sepolia } from "viem/chains";
 import { discoverMorphoBorrowers, scanMorphoMarket } from "./morpho-scout.mjs";
 import { aaveBaseSepoliaPool, discoverAaveBorrowers, scanAaveMarket } from "./aave-scout.mjs";
 import { executorSniper, loadModularMarket, quoteModularSize, readPoolSignal, modularAbi } from "./modular-scout.mjs";
 import { signReviewedModularPlan } from "./modular-governance.mjs";
-import { createTelemetry, recoveredEvent, safeOpportunityId, strategyMarkets } from "./telemetry.mjs";
+import { buildCapture, createTelemetry, isCaptureToken, recoveredEvent, safeOpportunityId, strategyMarkets } from "./telemetry.mjs";
 import { hintBinding, opportunityKey } from "./agent-hints.mjs";
 import { createBackgroundAgent, createScoutPriorityPolicy, createSniperPolicy, planCandidates, scoutHints, scoutInputKey,
   sniperHints, sniperInputKey } from "./swarm.mjs";
@@ -141,6 +141,21 @@ const sniperPolicy = createSniperPolicy(ai);
 const sniper = sniperPolicy && createBackgroundAgent({ produce: sniperPolicy, keyOf: sniperInputKey,
   onError: reportSniperFailure });
 const report = (value) => console.log(JSON.stringify({ chainId, ...value }, (_, item) => typeof item === "bigint" ? String(item) : item));
+let captureToken;
+try {
+  const [loan] = aave ? [aave.loan] : await client.readContract({
+    address: morpho, args: [marketId], functionName: "idToMarketParams",
+    abi: [parseAbiItem("function idToMarketParams(bytes32) view returns (address loanToken,address collateralToken,address oracle,address irm,uint256 lltv)")],
+  });
+  assert.ok(loan && loan !== zeroAddress, "Unknown loan token");
+  const [symbol, decimals] = await Promise.all(["symbol", "decimals"].map((functionName) =>
+    client.readContract({ address: loan, abi: erc20Abi, functionName })));
+  const token = { symbol, decimals };
+  assert.ok(isCaptureToken(token), "Invalid loan token metadata");
+  captureToken = token;
+} catch {
+  report({ status: "TELEMETRY_TOKEN_UNKNOWN" });
+}
 const market = aave ? "Aave v3" : "Morpho";
 const telemetry = createTelemetry();
 const marketOf = strategyMarkets({ strategyId: quotePolicy.strategyId, market, configured: config.telemetry?.markets });
@@ -198,7 +213,12 @@ async function tick() {
     report(outcome);
     emit("scan");
     const settled = recoveredEvent({ id: pending.id, outcome, marketOf });
-    if (settled) telemetry.emit(settled);
+    if (settled) {
+      telemetry.emit(settled);
+      if (settled.kind === "approved" && settled.transaction) {
+        telemetry.settleCapture({ opportunity: settled.opportunity, transaction: settled.transaction });
+      }
+    }
     return;
   }
   if (block.hash === last || block.number < fromBlock) return;
@@ -327,12 +347,22 @@ async function tick() {
       payout: signer.payout && { payer: signer.payout.account.address, recipient: signer.payout.recipients[best.agent] ?? null },
     });
     if (entry) {
+      const opportunity = opportunityOf(best.trade.borrower);
+      try {
+        if (captureToken) {
+          const buy = best.trade.steps[1];
+          const routeId = !buy ? "direct" : buy.pool === context.keys[0] ? "sale-first" : "alternative-first";
+          const capture = buildCapture({ healthFactorBps: health.get(best.trade.borrower), token: captureToken,
+            best: { ...best, trade: { ...best.trade, routeId } }, hints, candidates });
+          emit("capture", { opportunity, capture });
+        }
+      } catch {}
       const outcome = await recover(entry, block);
       report({ ...outcome, borrower: best.trade.borrower, strategyId: best.trade.strategyId,
         route: best.mode, expectedNet: best.expectedNet, winner: best.agent, discovery: search, review });
-      const opportunity = opportunityOf(best.trade.borrower);
       if (outcome.status === "SETTLED" || outcome.status === "REJECTED") {
         emit(outcome.status === "SETTLED" ? "approved" : "rejected", { opportunity, transaction: outcome.hash });
+        if (outcome.status === "SETTLED" && outcome.hash) telemetry.settleCapture({ opportunity, transaction: outcome.hash });
       } else {
         emit("approved", { opportunity });
       }

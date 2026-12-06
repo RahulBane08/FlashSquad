@@ -6,10 +6,12 @@ export function selectLiquidationRoute(baseline, alternatives, minimumNet = 1n) 
   const baselineNet = net(baseline);
   let winner = baseline;
   let expectedNet = baselineNet;
+  let alternativeNet = null;
 
   for (const candidate of alternatives) {
     if (!candidate || candidate.state !== baseline.state || candidate.debt !== baseline.debt) continue;
     const candidateNet = net(candidate);
+    if (alternativeNet === null || candidateNet > alternativeNet) alternativeNet = candidateNet;
     if (candidateNet > expectedNet) {
       winner = candidate;
       expectedNet = candidateNet;
@@ -24,6 +26,7 @@ export function selectLiquidationRoute(baseline, alternatives, minimumNet = 1n) 
     route: winner.route,
     expectedNet,
     addedNet: expectedNet - baselineNet,
+    alternativeNet,
     minimumProceeds: winner.debt + winner.cost + requiredNet,
   };
 }

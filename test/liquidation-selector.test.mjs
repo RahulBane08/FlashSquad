@@ -10,8 +10,20 @@ test("picks arbitrage only when it improves net proceeds after its own costs", (
     candidate({ proceeds: 1_300n, cost: 240n }),
     candidate({ route: "best", proceeds: 1_260n, cost: 130n }),
   ], 115n), {
-    mode: "LIQUIDATION_PLUS_ARB", route: "best", expectedNet: 130n, addedNet: 30n, minimumProceeds: 1_245n,
+    mode: "LIQUIDATION_PLUS_ARB", route: "best", expectedNet: 130n, addedNet: 30n, alternativeNet: 130n, minimumProceeds: 1_245n,
   });
+});
+
+test("reports the best alternative net even when liquidation alone wins", () => {
+  const result = selectLiquidationRoute(baseline, [
+    candidate({ proceeds: 1_050n }),
+    candidate({ proceeds: 1_080n }),
+    candidate({ proceeds: 1_020n }),
+    candidate({ state: "block:101", proceeds: 2_000n }),
+  ]);
+  assert.equal(result.mode, "LIQUIDATION_ALONE");
+  assert.equal(result.alternativeNet, -20n);
+  assert.equal(selectLiquidationRoute(baseline, [null]).alternativeNet, null);
 });
 
 test("keeps liquidation alone for a net tie, missing route or mismatched simulation", () => {
