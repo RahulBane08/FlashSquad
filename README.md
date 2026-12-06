@@ -7,6 +7,15 @@ FlashSquad is a governed liquidation desk run by five autonomous agents: **Scout
 - **Aave V3**: the real Base Sepolia Aave market and its Chainlink ETH feed. A borrower is parked just above health factor 1, and the agents liquidate it on their own when ETH ticks down.
 - **Morpho Blue**: a demo market on a mock oracle, so a fresh liquidation arrives every few minutes. Every third round is set up so that liquidation alone wins; the other rounds let Sniper's liquidation-plus-arbitrage route win. The desk shows both route types side by side.
 
+## Notable settlements
+
+| What it shows | Settlement |
+|---|---|
+| **Real market, no human:** a real Chainlink ETH drop ($1409 → $1403) made an Aave borrower liquidatable; the cloud agents liquidated it and added an arbitrage leg (0.29 USDC beat liquidation alone at 0.23), and donated 0.23 USDC to LPs | [`0x2bf8…9b77`](https://sepolia.basescan.org/tx/0x2bf82003abc54efdefad6cd99d1aba4e86d5b1f8341049a2c6262200ccd19b77) |
+| Liquidation alone wins when there is no arbitrage to take (Morpho) | [`0x24ba…9cd9`](https://sepolia.basescan.org/tx/0x24bad93bab32b53107bb4e3ce9fb4a67cd311724167cce7535c104bb76899cd9) |
+| Liquidation plus arbitrage wins (Morpho), 158.55 vs 155.69 DEMO_USDC | [`0xbc2b…100e`](https://sepolia.basescan.org/tx/0xbc2bfc395fb8e498abd4fdadd91bf9ffedbdc57f836fa4a0c32bebd23c3a100e) |
+| A Steward change held on chain, then cancelled by the operator (Bloxchain) | [`0xfee6…2d58`](https://sepolia.basescan.org/tx/0xfee61b056fae416731ae72e225b5d0f07ff5a9e001e22c5fe00df39e04242d58) |
+
 ## Deployed contracts (Base Sepolia)
 
 | Contract | Address |
