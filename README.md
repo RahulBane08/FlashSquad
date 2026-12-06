@@ -105,6 +105,14 @@ The Base Sepolia demo liquidated a seeded position, ran the selected route throu
 
 The second Base Sepolia demo seeded a price skew. The selector added a 23.16 demo USDC arbitrage gain before the extra cost reserve and donated 141.37 demo USDC to LPs. The arbitrage leg and liquidation repaid the same draw. [Combined transaction](https://sepolia.basescan.org/tx/0xc6e9b203df6b7e6b7721e11e1335fe926eee501a4522591775cd35ea83f12045) · [Rejected submission](https://sepolia.basescan.org/tx/0x1b017241c96d9cd826c4bc38e374782dc9362d43c5e55b7b4df0e5bb0db65dc0)
 
+The current governed account also enforces who may change configuration. Both transactions below carry the same Recovery-signed `setPoolPermission` call for the Morpho strategy. The Scout key holds no Bloxchain role, and the guard reverted its submission with `NoPermission(scout)`. The Setup key submitted the identical payload, and the change completed at policy version 5. [Governed account](https://sepolia.basescan.org/address/0xFFf7977538331AF5fFDDd65cA99dC6B3bc3c0234) · [Rejected configuration change](https://sepolia.basescan.org/tx/0x372fd586a261d30d4f99bc5e1a6f4e7a6ab50a75a1db529c6e14de7fc29f3b97) · [Allowed configuration change](https://sepolia.basescan.org/tx/0xf98ee99e2283dbd1c4cc8bf1075b14641348d598499bfb0a9a0298df9be671e6)
+
+```bash
+# Dry run simulates both submissions; --send broadcasts them in order and decodes the guard's error.
+FLASHSQUAD_CONFIG_RPC_URL=https://base-sepolia-rpc.publicnode.com FLASHSQUAD_TX_OUTBOX=~/.flashsquad/outbox.sqlite \
+  node script/governed-config-demo.mjs demo/morpho-worker.json --send
+```
+
 Run `npm run verify:receipt` to independently retrieve both transactions, verify that both actors submitted the same signed payload, and reconcile the on-chain donation with the recorded payout.
 
 The deployment harness supports Base Sepolia and Ethereum Sepolia. It uses the official Uniswap v4 PoolManager and Bloxchain catalog. It deploys a seeded lender and fixture tokens and prints hashes for the accepted and rejected transactions. Prepare the build with `forge build` before running it. Keep the owner-only test keys file outside this repository. The JSON file uses owner, setup, recovery, risk, executor, scout, lp, and treasury keys. Fund the owner on the target testnet, and use a fresh set for a fresh deployment.
