@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { badDebtPrice, isLiquidatable, liquidationIncentiveFactor, maxBorrow, nextDropPrice, oraclePriceFromSqrt, toAssetsUp }
+import { badDebtPrice, isLiquidatable, liquidationIncentiveFactor, maxBorrow, nextDropPrice, oraclePriceFromSqrt, poolGapBps, sqrtForGap,
+  toAssetsUp }
   from "../script/morpho-edge.mjs";
 
 const WAD = 10n ** 18n;
@@ -89,4 +90,21 @@ test("the next drop price crosses into liquidation and never into bad debt", () 
   // (iii) a 20% drop on a full position is refused; (iv) no debt is refused.
   assert.throws(() => nextDropPrice({ collateral, borrowed: full, price: E36, lltv, dropBps: 2_000n }), /bad debt/);
   assert.throws(() => nextDropPrice({ collateral, borrowed: 0n, price: E36, lltv, dropBps: 500n }), /zero debt/);
+});
+
+test("the pool gap is measured below the alternative pool, and the re-peg target leaves exactly the target gap", () => {
+  const Q96 = 1n << 96n;
+  // Sale at price 0.64 (sqrt 0.8), alternative at 1.0: collateral is 36% cheaper in the sale pool.
+  assert.equal(poolGapBps({ saleSqrtPriceX96: 4n * Q96, alternativeSqrtPriceX96: 5n * Q96 }), 3_600n);
+  // Sale above the alternative: a negative gap, which never triggers a re-peg.
+  assert.equal(poolGapBps({ saleSqrtPriceX96: 11n * Q96, alternativeSqrtPriceX96: 10n * Q96 }), -2_100n);
+  for (const targetGapBps of [0n, 1_000n, 2_999n]) {
+    const target = sqrtForGap({ alternativeSqrtPriceX96: Q96, targetGapBps });
+    const gap = poolGapBps({ saleSqrtPriceX96: target, alternativeSqrtPriceX96: Q96 });
+    assert.ok(gap <= targetGapBps, `gap ${gap} above target ${targetGapBps}`);
+    assert.ok(gap >= targetGapBps - 1n, `gap ${gap} far below target ${targetGapBps}`);
+    // One unit lower is above the target: the root is the smallest price meeting it.
+    assert.ok(poolGapBps({ saleSqrtPriceX96: target - (1n << 40n), alternativeSqrtPriceX96: Q96 }) >= gap);
+  }
+  assert.throws(() => sqrtForGap({ alternativeSqrtPriceX96: Q96, targetGapBps: 10_000n }), /Target gap/);
 });

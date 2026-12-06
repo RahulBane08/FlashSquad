@@ -57,3 +57,26 @@ export function nextDropPrice({ collateral, borrowed, price, lltv, dropBps, marg
   }
   return next;
 }
+
+// Gap between the sale and alternative pools (collateral is currency0 in both), in bps of the alternative price.
+// Positive when collateral is cheaper in the sale pool, which is where every liquidation sells it.
+export function poolGapBps({ saleSqrtPriceX96, alternativeSqrtPriceX96 }) {
+  if (alternativeSqrtPriceX96 === 0n) throw new Error("Alternative pool has no price");
+  return 10_000n - saleSqrtPriceX96 * saleSqrtPriceX96 * 10_000n / (alternativeSqrtPriceX96 * alternativeSqrtPriceX96);
+}
+
+// Sale-pool sqrtPriceX96 that leaves a gap of targetGapBps below the alternative pool, rounded up so the re-pegged
+// gap is never above the target.
+export function sqrtForGap({ alternativeSqrtPriceX96, targetGapBps }) {
+  if (targetGapBps < 0n || targetGapBps >= 10_000n) throw new Error("Target gap must be in [0, 10000) bps");
+  const squared = alternativeSqrtPriceX96 * alternativeSqrtPriceX96 * (10_000n - targetGapBps);
+  const root = isqrt(squared / 10_000n);
+  return root * root * 10_000n < squared ? root + 1n : root;
+}
+
+function isqrt(n) {
+  if (n < 2n) return n;
+  let x = n, y = (x + 1n) / 2n;
+  while (y < x) { x = y; y = (x + n / x) / 2n; }
+  return x;
+}
