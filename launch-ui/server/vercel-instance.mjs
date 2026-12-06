@@ -1,0 +1,18 @@
+import { fileURLToPath } from "node:url";
+import { createBaseSource, executor, firstBlock } from "./base-source.mjs";
+import { createDeskCache } from "./index-cache.mjs";
+import { createServerlessDesk } from "./serverless-desk.mjs";
+
+// One desk per warm instance. The bundled index (refreshed before each deploy) seeds it; progress is kept in /tmp,
+// the only writable path. No worker telemetry: the workers run elsewhere, so the desk reports it as unavailable.
+const startBlock = BigInt(process.env.FLASHSQUAD_UI_FIRST_BLOCK ?? firstBlock);
+export const desk = createServerlessDesk({
+  cache: createDeskCache({
+    source: createBaseSource(process.env.FLASHSQUAD_UI_RPC ?? "https://base-sepolia-rpc.publicnode.com"),
+    firstBlock: startBlock,
+    indexId: `v2:84532:${executor}:${startBlock}`,
+    seedPath: fileURLToPath(new URL("../state/base-sepolia-v2.json", import.meta.url)),
+    statePath: "/tmp/flashsquad-desk/base-sepolia-v2.json",
+    chunkBudget: 12,
+  }),
+});

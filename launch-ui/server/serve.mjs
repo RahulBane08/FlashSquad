@@ -48,7 +48,7 @@ async function tick() {
   }
 }
 
-const staticDirs = ["/img/", "/preview-data/"];
+const staticDirs = ["/img/"];
 const rootFiles = new Set(["/index.html", "/app.css", "/app.js", "/favicon.svg"]);
 const types = {
   ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",

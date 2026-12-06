@@ -35,9 +35,9 @@ function captureView(record, workerCapture) {
     { agent: "executor", kind: "confirmed", message: `${protocol} liquidation confirmed at block ${block}.` },
     ...(winner === "sniper" ? [{ agent: "sniper", kind: "paid", message: "The executor paid the Sniper share on-chain." }] : []),
     { agent: "split", kind: "payout", message: `${format(amounts.donation, loan)} ${token} rebated to active LPs.` },
-  ].map((entry) => ({ ...entry, ts: timestamp, source: "seeded", capture_id: id }));
+  ].map((entry) => ({ ...entry, ts: timestamp, source: "onchain", capture_id: id }));
   const view = {
-    id, source: "seeded", status: "confirmed", chain, protocol, market, settled_at: timestamp,
+    id, source: "onchain", status: "confirmed", chain, protocol, market, settled_at: timestamp,
     borrower: { address: record.borrower }, collateral: { token: collateralToken },
     debt: { amount: format(amounts.debt, loan), token },
     selected_route: route,

@@ -3,13 +3,16 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { buildDeskSnapshot } from "./desk-data.mjs";
 
 const chunk = 1_500n;
-const chunkBudget = 4;
+const defaultChunkBudget = 4;
 const balanceInterval = 90_000;
 const telemetryFreshMs = 300_000;
 const emptyTelemetry = { activity: [], last_scan: null, updated_at: null };
 const key = (log) => `84532-${log.transactionHash}-${log.logIndex}`;
 
-export function createDeskCache({ source, firstBlock, statePath, indexId, telemetryReader, now = Date.now, report = console.warn }) {
+// chunkBudget: block ranges scanned per refresh. A long-running server refreshes every 15 s and keeps the default; a
+// serverless instance may start hours behind its bundled index, so it scans more per refresh to catch up.
+export function createDeskCache({ source, firstBlock, statePath, seedPath, indexId, telemetryReader, now = Date.now, report = console.warn,
+  chunkBudget = defaultChunkBudget }) {
   let records = new Map();
   let cursor = firstBlock;
   let anchor = null;
@@ -27,7 +30,11 @@ export function createDeskCache({ source, firstBlock, statePath, indexId, teleme
   async function initialize() {
     if (!statePath) return;
     try {
-      const saved = JSON.parse(await readFile(statePath, "utf8"));
+      // seedPath: a read-only index bundled with a deployment, used until statePath holds a newer one.
+      const saved = JSON.parse(await readFile(statePath, "utf8").catch((error) => {
+        if (error.code === "ENOENT" && seedPath) return readFile(seedPath, "utf8");
+        throw error;
+      }));
       if (saved.index !== indexId || BigInt(saved.cursor) <= firstBlock || !Array.isArray(saved.records) ||
         !/^0x[0-9a-f]{64}$/i.test(saved.anchor ?? "")) return;
       records = new Map(saved.records.map((record) => [record.id, record]));

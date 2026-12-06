@@ -1,11 +1,8 @@
 import axios from "axios";
 
-export const replayMode = new URLSearchParams(window.location.search).get("view") === "replay";
-
 export const get = async (path, fallback) => {
   try {
-    const url = replayMode ? `/preview-data${path.split("?")[0]}.json` : `/api${path}`;
-    const res = await axios.get(url, { timeout: 8000 });
+    const res = await axios.get(`/api${path}`, { timeout: 8000 });
     return res?.data ?? fallback;
   } catch (e) {
     return fallback;
@@ -41,7 +38,7 @@ export const captureLabel = (id) => {
 
 export const isPlaceholder = (v) => !v || String(v).includes("PLACEHOLDER");
 
-export const SOURCE_LABEL = { recorded: "Recorded replay", seeded: "Seeded", live: "Live · Base Sepolia" };
+export const SOURCE_LABEL = { live: "Live · Base Sepolia" };
 
 export const AGENT_COLOR = {
   scout: "var(--scout)",

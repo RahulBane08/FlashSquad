@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import "@/App.css";
 import { useDeskData } from "./lib/useDeskData";
-import { replayMode } from "./lib/api";
 import { startLenis, lenisRef } from "./lib/lenis";
 import { Nav } from "./components/Nav";
 import { Hero } from "./components/Hero";
@@ -33,7 +32,6 @@ function App() {
 
   const sourceStatus = (
     <div className="desk-source-status" data-testid="desk-source-status" role="status">
-        {replayMode ? "Illustrative replay · Example figures and placeholder receipts" : (
           <>
             <span>{disconnected ? "Chain connection lost" :
               { current: "Verified at safe block", catching_up: "Indexing receipts", stale: "Last verified snapshot", unavailable: "RPC unavailable" }[sources?.chain] || "Connecting"}
@@ -44,14 +42,12 @@ function App() {
             <span>Wallet balances · {disconnected && sources?.balances_updated_at ? "stale" : sources?.balances || "loading"}</span>
             <span>Worker telemetry · {disconnected && sources?.worker_updated_at ? "stale" : sources?.worker || "unavailable"}</span>
           </>
-        )}
-        <a href={replayMode ? "/" : "/?view=replay"}>{replayMode ? "View on-chain desk" : "Open illustrative replay"}</a>
       </div>
   );
 
   return (
     <div className="grain min-h-screen" data-testid="app-root">
-      <Nav mode={replayMode ? "recorded" : "live"} />
+      <Nav mode="live" />
       <main>
         <Hero desk={desk} replay={replay} sourceStatus={sourceStatus} />
         <Marquee />
@@ -60,7 +56,7 @@ function App() {
         <Ledger ledger={ledger} captures={captures} onOpen={setOpenId} />
       </main>
       <Footer config={config} />
-      <CaptureDrawer id={openId} capture={replayMode ? undefined : captures.find((capture) => capture.id === openId)} onClose={() => setOpenId(null)} onReplay={onReplay} explorer={config?.explorer} />
+      <CaptureDrawer id={openId} capture={captures.find((capture) => capture.id === openId)} onClose={() => setOpenId(null)} onReplay={onReplay} explorer={config?.explorer} />
     </div>
   );
 }

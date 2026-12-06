@@ -37,7 +37,7 @@ export const Nav = ({ mode }) => (
       </nav>
       <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-wider border border-[var(--line)] px-2.5 py-1.5" data-testid="nav-data-mode">
         <span className="w-1.5 h-1.5 rounded-full bg-amber-300 blink" />
-        <span className="text-amber-200">{SOURCE_LABEL[mode] || SOURCE_LABEL.recorded}</span>
+        <span className="text-amber-200">{SOURCE_LABEL[mode] || SOURCE_LABEL.live}</span>
       </div>
     </div>
   </motion.header>

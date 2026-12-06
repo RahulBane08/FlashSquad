@@ -10,7 +10,7 @@ export const Footer = ({ config }) => (
         <div className="md:col-span-7">
           <div className="label mb-4">Data source</div>
           <p className="text-base md:text-lg leading-relaxed max-w-xl">
-            Settlements and wallet balances are verified on-chain. Illustrative replay uses a separate example dataset.
+            Settlements and wallet balances are verified on-chain.
           </p>
         </div>
         <div className="md:col-span-5 font-mono text-xs space-y-2 text-[var(--ink-2)]">
