@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isLiquidatable, maxBorrow, oraclePriceFromSqrt } from "../script/morpho-edge.mjs";
+import { badDebtPrice, isLiquidatable, liquidationIncentiveFactor, maxBorrow, nextDropPrice, oraclePriceFromSqrt, toAssetsUp }
+  from "../script/morpho-edge.mjs";
 
 const WAD = 10n ** 18n;
 const lltv = 8n * 10n ** 17n; // 80%
@@ -29,4 +30,63 @@ test("a 5% oracle drop makes a 99%-of-LLTV position liquidatable, and a 0.5% dro
   const limit = collateral * price / 10n ** 36n * lltv / WAD;
   assert.equal(isLiquidatable({ collateral, price, lltv, borrowed: limit }), false);
   assert.equal(isLiquidatable({ collateral, price, lltv, borrowed: limit + 1n }), true);
+});
+
+const E36 = 10n ** 36n;
+
+test("shareBps is applied, and the limit rounds down at wei scale", () => {
+  const collateral = 2000n * WAD;
+  assert.equal(maxBorrow({ collateral, price: E36, lltv, shareBps: 5_000n }), 800n * WAD);
+  assert.equal(maxBorrow({ collateral, price: E36, lltv }), 1584n * WAD);
+  // 2 wei at 1.4 -> value 2 (floor of 2.8), 80% -> 1 (floor of 1.6).
+  const price = 14n * 10n ** 35n;
+  assert.equal(isLiquidatable({ collateral: 2n, price, lltv, borrowed: 1n }), false);
+  assert.equal(isLiquidatable({ collateral: 2n, price, lltv, borrowed: 2n }), true);
+});
+
+test("borrow shares convert to assets with Morpho's virtual shares, rounded up", () => {
+  // ceil(500000 * (100 + 1) / (1000000 + 1e6)) = ceil(25.25) = 26; the old formula gave 50.
+  assert.equal(toAssetsUp(500_000n, 100n, 1_000_000n), 26n);
+  assert.equal(toAssetsUp(0n, 100n, 1_000_000n), 0n);
+});
+
+test("the liquidation incentive factor follows Morpho Blue and its 1.15 cap", () => {
+  // 1e36 / (1e18 - 0.3e18 * 0.2e18 / 1e18) = 1e36 / 0.94e18 = 1063829787234042553 (floor).
+  assert.equal(liquidationIncentiveFactor(lltv), 1_063_829_787_234_042_553n);
+  // At 50% LLTV: 1 / 0.85 = 1.176 -> capped.
+  assert.equal(liquidationIncentiveFactor(5n * 10n ** 17n), 1_150_000_000_000_000_000n);
+});
+
+test("the bad-debt price splits repayable from unrepayable for a 99%-of-LLTV position", () => {
+  const collateral = 2000n * WAD, borrowed = 1584n * WAD;
+  const lif = liquidationIncentiveFactor(lltv);
+  // Repayable by seizing all collateral, as Morpho computes it: ceil(ceil(c * p / 1e36) * 1e18 / LIF).
+  const repayable = (price) => {
+    const value = (collateral * price + E36 - 1n) / E36;
+    return (value * WAD + lif - 1n) / lif;
+  };
+  const edge = badDebtPrice({ collateral, borrowed, lltv });
+  assert.ok(repayable(edge) >= borrowed);
+  assert.ok(repayable(edge - 10n ** 18n) < borrowed);
+  assert.ok(8n * 10n ** 35n < edge, "a 20% drop is bad debt");
+  assert.ok(95n * 10n ** 34n > edge, "a 5% drop is not");
+});
+
+test("the next drop price crosses into liquidation and never into bad debt", () => {
+  const collateral = 2000n * WAD;
+  const full = maxBorrow({ collateral, price: E36, lltv });
+  // (i) the configured 5% drop is enough for a full position.
+  const next = nextDropPrice({ collateral, borrowed: full, price: E36, lltv, dropBps: 500n });
+  assert.equal(next, 95n * 10n ** 34n);
+  assert.ok(isLiquidatable({ collateral, price: next, lltv, borrowed: full }));
+  // (ii) a small residual debt needs more than 5%: it gets the threshold price lowered by the margin.
+  const small = 500n * WAD;
+  const residual = nextDropPrice({ collateral, borrowed: small, price: E36, lltv, dropBps: 500n });
+  assert.ok(residual < 95n * 10n ** 34n);
+  assert.ok(isLiquidatable({ collateral, price: residual, lltv, borrowed: small }));
+  assert.ok(!isLiquidatable({ collateral, price: residual * 10_100n / 10_000n, lltv, borrowed: small }), "within ~1% of the threshold");
+  assert.ok(residual >= badDebtPrice({ collateral, borrowed: small, lltv }));
+  // (iii) a 20% drop on a full position is refused; (iv) no debt is refused.
+  assert.throws(() => nextDropPrice({ collateral, borrowed: full, price: E36, lltv, dropBps: 2_000n }), /bad debt/);
+  assert.throws(() => nextDropPrice({ collateral, borrowed: 0n, price: E36, lltv, dropBps: 500n }), /zero debt/);
 });

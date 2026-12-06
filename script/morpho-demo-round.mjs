@@ -9,15 +9,15 @@ import { createPublicClient, createWalletClient, encodeAbiParameters, erc20Abi, 
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
 import { cappedTransport } from "./fee-cap.mjs";
-import { isLiquidatable, maxBorrow, oraclePriceFromSqrt } from "./morpho-edge.mjs";
+import { isLiquidatable, maxBorrow, nextDropPrice, oraclePriceFromSqrt, toAssetsUp } from "./morpho-edge.mjs";
 
 const arg = (name, fallback) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split("=")[1] ?? fallback;
 const send = process.argv.includes("--send");
 const collateralSize = parseEther(arg("collateral", "2000"));
 const dropBps = BigInt(arg("drop-bps", "500"));
 assert.ok(collateralSize > 0n, "--collateral must be above 0");
-// 99% of LLTV needs just over a 1% drop to be liquidatable; above 20% the bad-debt branch of Morpho kicks in.
-assert.ok(dropBps >= 200n && dropBps <= 2_000n, "--drop-bps must be between 200 and 2000");
+// At 80% LLTV with 99% of the allowance borrowed, bad debt begins just under a 16% drop.
+assert.ok(dropBps >= 200n && dropBps <= 1_500n, "--drop-bps must be between 200 and 1500");
 const home = process.env.HOME;
 const config = JSON.parse(readFileSync(new URL("../demo/morpho-worker.json", import.meta.url), "utf8"));
 const morpho = getAddress(config.morpho);
@@ -51,14 +51,16 @@ async function saleSqrt() {
   const slot = keccak256(encodeAbiParameters([{ type: "bytes32" }, { type: "uint256" }], [id, 6n]));
   return BigInt(await client.readContract({ address: manager, abi: extsload, functionName: "extsload", args: [slot] })) & ((1n << 160n) - 1n);
 }
+const readPrice = () => client.readContract({ address: oracle, abi: oracleAbi, functionName: "price" });
+
 async function read() {
   const [[, borrowShares, collateral], market, price] = await Promise.all([
     client.readContract({ address: morpho, abi: morphoAbi, functionName: "position", args: [config.marketId, user] }),
     client.readContract({ address: morpho, abi: morphoAbi, functionName: "market", args: [config.marketId] }),
-    client.readContract({ address: oracle, abi: oracleAbi, functionName: "price" })]);
+    readPrice()]);
   const [, , totalBorrowAssets, totalBorrowShares] = market;
   // Morpho rounds borrowed assets up when checking health.
-  const borrowed = totalBorrowShares === 0n ? 0n : (BigInt(borrowShares) * totalBorrowAssets + totalBorrowShares - 1n) / totalBorrowShares;
+  const borrowed = toAssetsUp(BigInt(borrowShares), totalBorrowAssets, totalBorrowShares);
   const liquidatable = borrowShares > 0n && isLiquidatable({ collateral: BigInt(collateral), price, lltv, borrowed });
   const phase = borrowShares > 0n ? (liquidatable ? "waiting" : "drop") : BigInt(collateral) >= collateralSize ? "borrow" : "open";
   return { collateral: BigInt(collateral), borrowed, price, liquidatable, phase };
@@ -73,21 +75,33 @@ const setPrice = (price) => tx({ address: oracle, abi: oracleAbi, functionName: 
 
 const steps = {
   // Price the collateral at the sale pool, so the liquidation's sale clears near the oracle, then supply it.
-  async open() {
+  async open({ collateral, price }) {
     const base = oraclePriceFromSqrt(await saleSqrt());
-    const hashes = [await setPrice(base)];
-    const have = await client.readContract({ address: collateralToken, abi: erc20Abi, functionName: "balanceOf", args: [user] });
-    assert.ok(have >= collateralSize, `Owner holds ${formatEther(have)} collateral, needs ${formatEther(collateralSize)}`);
-    hashes.push(await tx({ address: collateralToken, abi: erc20Abi, functionName: "approve", args: [morpho, collateralSize] }));
-    hashes.push(await tx({ address: morpho, abi: morphoAbi, functionName: "supplyCollateral", args: [params, collateralSize, user, "0x"] }));
+    const shortfall = collateralSize - collateral;
+    const [have, allowance] = await Promise.all([
+      client.readContract({ address: collateralToken, abi: erc20Abi, functionName: "balanceOf", args: [user] }),
+      client.readContract({ address: collateralToken, abi: erc20Abi, functionName: "allowance", args: [user, morpho] }),
+    ]);
+    assert.ok(have >= shortfall, `Owner holds ${formatEther(have)} collateral, needs ${formatEther(shortfall)}`);
+    const hashes = [];
+    if (price !== base) hashes.push(await setPrice(base));
+    if (allowance < shortfall) {
+      hashes.push(await tx({ address: collateralToken, abi: erc20Abi, functionName: "approve", args: [morpho, shortfall] }));
+    }
+    hashes.push(await tx({ address: morpho, abi: morphoAbi, functionName: "supplyCollateral", args: [params, shortfall, user, "0x"] }));
     return hashes;
   },
   async borrow({ collateral, price }) {
+    const base = oraclePriceFromSqrt(await saleSqrt());
+    if (price !== base) {
+      await setPrice(base);
+      price = await readPrice();
+    }
     const amount = maxBorrow({ collateral, price, lltv });
     return { amount: formatEther(amount), hash: await tx({ address: morpho, abi: morphoAbi, functionName: "borrow", args: [params, amount, 0n, user, user] }) };
   },
-  async drop({ price }) {
-    const next = price * (10_000n - dropBps) / 10_000n;
+  async drop({ collateral, borrowed, price }) {
+    const next = nextDropPrice({ collateral, borrowed, price, lltv, dropBps });
     return { from: String(price), to: String(next), hash: await setPrice(next) };
   },
 };
@@ -100,12 +114,13 @@ let state = await read();
 const start = state.phase;
 const sent = [];
 while (send && state.phase !== "waiting") {
-  const result = await steps[state.phase](state);
-  console.log(`${state.phase}: ${JSON.stringify(result)}`);
-  sent.push(state.phase);
-  const next = await read();
-  assert.notEqual(next.phase, state.phase, `${state.phase} did not move the round on`);
-  state = next;
+  const { phase } = state;
+  const result = await steps[phase](state);
+  console.log(`${phase}: ${JSON.stringify(result)}`);
+  sent.push(phase);
+  state = await read();
+  if (phase === "drop") break;
+  assert.notEqual(state.phase, phase, `${phase} did not move the round on`);
 }
 console.log(JSON.stringify({ mode: send ? "sent" : "dry-run", borrower: user, phaseAtStart: start, sent, phase: state.phase,
   collateral: formatEther(state.collateral), borrowed: formatEther(state.borrowed), oraclePrice: (Number(state.price) / 1e36).toFixed(4),
