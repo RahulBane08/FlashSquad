@@ -162,13 +162,16 @@ export function createDeskCache({ source, firstBlock, statePath, seedPath, index
   }
 
   // The Steward's on-chain holds. A failed read leaves the previous rows (or none) and never fails the refresh.
+  // Detached from the refresh: a slow or hung hold read never delays the chain scan or the worker data.
+  let holdsInflight = false;
   async function readHolds() {
-    if (!holdReader || now() - holdsChecked < holdRefreshMs) return;
+    if (!holdReader || holdsInflight || now() - holdsChecked < holdRefreshMs) return;
     holdsChecked = now();
+    holdsInflight = true;
     try {
       const next = await holdReader(holds);
       if (JSON.stringify(next) !== JSON.stringify(holds)) { holds = next; await persist(); }
-    } catch { /* shown as nothing */ }
+    } catch { /* shown as nothing */ } finally { holdsInflight = false; }
   }
 
   const initialized = initialize();
@@ -177,7 +180,7 @@ export function createDeskCache({ source, firstBlock, statePath, seedPath, index
       if (!inflight) {
         inflight = initialized.then(async () => {
           const [chain, worker] = await Promise.allSettled([
-            indexSafeBlocks().then(readEns).then(readPreferences).then(readHolds), Promise.resolve().then(telemetryReader ?? (() => emptyTelemetry)),
+            indexSafeBlocks().then(readEns).then(readPreferences).then(() => { readHolds(); }), Promise.resolve().then(telemetryReader ?? (() => emptyTelemetry)),
           ]);
           lastError = chain.status === "rejected";
           telemetryError = worker.status === "rejected";

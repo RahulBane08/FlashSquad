@@ -7,7 +7,7 @@ import { buildDeskSnapshot } from "../server/desk-data.mjs";
 const other = "0x1111111111111111111111111111111111111111";
 const hash = (n) => `0x${String(n).padStart(64, "0")}`;
 let index = 0;
-const log = (txId, status, requester, timestamp) => ({ args: { txId: BigInt(txId), status, requester }, transactionHash: hash(++index), logIndex: 0, blockNumber: BigInt(index), timestamp });
+const log = (txId, status, requester, timestamp, functionHash = "0xbd8fdac4") => ({ args: { txId: BigInt(txId), status, requester, functionHash }, transactionHash: hash(++index), logIndex: 0, blockNumber: BigInt(index), timestamp });
 const rows = (logs) => holdActivity(applyHoldLogs(emptyHolds(), logs)).map(({ kind, message }) => [kind, message]);
 
 test("a pending Steward request is a held row", () => {
@@ -60,4 +60,19 @@ test("the reader pairs a request with its outcome inside one chunk", async () =>
   const client = { getBlock: async ({ blockTag }) => (blockTag ? { number: 100n } : { timestamp: 100n }), getLogs: async () => logs };
   const state = await createHoldReader("x", { firstBlock: 0n, client })(emptyHolds());
   assert.deepEqual(state.rows.map((row) => row.message).sort(), ["Operator cancelled held change #62", "Steward change held on chain for review (#62)"]);
+});
+
+test("a Steward request for any other function is not shown as a hold", () => {
+  assert.deepEqual(rows([log(80, 1, stewardAddress, 100, "0xdeadbeef"), log(80, 5, stewardAddress, 200, "0xdeadbeef")]), []);
+  assert.equal(rows([log(81, 1, stewardAddress, 100, "0x04868df0")]).length, 1); // setStrategyEnabled
+});
+test("a hung hold read never blocks the refresh", async () => {
+  let started = 0;
+  const cache = createDeskCache({ source: { safeBlock: async () => ({ number: 5n, hash: hash(1) }), blockHash: async () => hash(1), settlements: async () => [], balances: async () => ({}) },
+    firstBlock: 1n, indexId: "t2", holdReader: () => { started++; return new Promise(() => {}); }, report: () => {} });
+  const outcome = await Promise.race([cache.refresh().then(() => "done"), new Promise((resolve) => setTimeout(() => resolve("blocked"), 2_000))]);
+  assert.equal(outcome, "done");
+  assert.equal(started, 1);
+  await cache.refresh(); // a second refresh does not start another read while one is in flight
+  assert.equal(started, 1);
 });

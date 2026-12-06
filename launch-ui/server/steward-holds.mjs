@@ -19,6 +19,9 @@ export const emptyHolds = () => ({ cursor: null, ids: [], rows: [] });
 
 // state: { ids: txIds the Steward requested, rows }. logs: decoded TransactionEvent logs with a `timestamp` (unix seconds).
 // Only the Steward's requests start a hold; a later cancel or approval is shown only for a request already held.
+// The two config calls the Steward may request: setPoolPermission and setStrategyEnabled on the executor.
+export const heldSelectors = Object.freeze(["0xbd8fdac4", "0x04868df0"]);
+
 export function applyHoldLogs(state, logs, steward = stewardAddress) {
   const ids = new Set(state.ids);
   const rows = new Map(state.rows.map((row) => [row.id, row]));
@@ -27,7 +30,7 @@ export function applyHoldLogs(state, logs, steward = stewardAddress) {
     const id = `${log.transactionHash}-${log.logIndex}`;
     const key = String(txId);
     const at = new Date(Number(log.timestamp) * 1000).toISOString();
-    if (status === pending && same(requester, steward)) {
+    if (status === pending && same(requester, steward) && heldSelectors.includes(String(log.args.functionHash).toLowerCase())) {
       ids.add(key);
       rows.set(id, { id, ts: at, agent: "steward", kind: "steward_held", message: `Steward change held on chain for review (#${key})`, tx_hash: log.transactionHash });
     } else if (ids.has(key) && status === cancelled) {
