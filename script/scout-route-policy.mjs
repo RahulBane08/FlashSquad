@@ -2,7 +2,9 @@ const model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 export const routeIds = ["direct", "sale-first", "alternative-first"];
 
 // One Workers AI client per process, shared by every agent, so they all count against the same daily cap.
-export function createWorkersAi(env = process.env, fetchModel = fetch, now = Date.now) {
+// onUsage, if given, receives { agent, model, inputTokens, outputTokens } after each successful call, for inference
+// billing. It runs after the answer is parsed and any error it throws is swallowed, so it never changes the result.
+export function createWorkersAi(env = process.env, fetchModel = fetch, now = Date.now, onUsage = null) {
   const account = env.CLOUDFLARE_ACCOUNT_ID;
   const token = env.CLOUDFLARE_API_TOKEN;
   if (env.FLASHSQUAD_SCOUT_AI !== "1" || !/^[a-f0-9]{32}$/i.test(account ?? "") || !token) return null;
@@ -14,7 +16,7 @@ export function createWorkersAi(env = process.env, fetchModel = fetch, now = Dat
 
   // gpt-oss models take the Responses format (input/output) and get the schema in the instructions; every other model
   // keeps the chat format with a JSON-schema response. Scout and Sniper use the default model.
-  return async ({ system, user, schema, maxTokens, timeoutMs = 6_000, model: chosen = model }) => {
+  return async ({ system, user, schema, maxTokens, timeoutMs = 6_000, model: chosen = model, agent }) => {
     const responses = chosen.startsWith("@cf/openai/gpt-oss");
     const today = Math.floor(now() / 86_400_000);
     if (today !== day) [day, used] = [today, 0];
@@ -50,6 +52,13 @@ export function createWorkersAi(env = process.env, fetchModel = fetch, now = Dat
       const result = typeof content === "string" ? JSON.parse(content) : content;
       if (body.success !== true || !result || typeof result !== "object") return null;
       const tokens = responses ? body.result?.usage?.output_tokens : body.result?.usage?.completion_tokens;
+      const input = responses ? body.result?.usage?.input_tokens : body.result?.usage?.prompt_tokens;
+      if (onUsage && agent) {
+        try {
+          Promise.resolve(onUsage({ agent, model: chosen, inputTokens: Number.isSafeInteger(input) && input >= 0 ? input : 0,
+            outputTokens: Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : 0 })).catch(() => {});
+        } catch {}
+      }
       return { result, ...(Number.isSafeInteger(tokens) && tokens >= 0 ? { outputTokens: tokens } : {}) };
     } catch {
       return null;
