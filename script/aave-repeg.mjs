@@ -84,7 +84,7 @@ if (send && swap) {
   const usdcOf = (address) => client.readContract({ address: usdc, abi: erc20Abi, functionName: "balanceOf", args: [address] });
   let held = await usdcOf(owner.account.address);
   if (held < needed) {
-    const borrower = createWalletClient({ account: privateKeyToAccount(JSON.parse(readFileSync(`${home}/.flashsquad/aave-borrowers.json`, "utf8")).A),
+    const borrower = createWalletClient({ account: privateKeyToAccount(JSON.parse(readFileSync(process.env.FLASHSQUAD_AAVE_BORROWERS ?? `${home}/.flashsquad/aave-borrowers.json`, "utf8")).A),
       chain: baseSepolia, transport });
     const spare = await usdcOf(borrower.account.address);
     const take = spare < needed - held ? spare : needed - held;

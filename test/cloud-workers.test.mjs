@@ -59,10 +59,19 @@ test("nothing sends without FLASHSQUAD_CLOUD_SUBMIT=1, and the Steward never get
   const dry = children({ submit: false });
   assert.ok(dry.every(({ args }) => !args.includes("--submit") && !args.includes("--send")));
   assert.ok(!dry.some(({ name }) => name === "cycle"));
-  const live = children({ submit: true });
+  const live = children({ submit: true, aaveBorrowers: false });
   assert.deepEqual(live.map(({ name }) => name), ["feed", "aave", "morpho", "cycle", "steward"]);
   assert.ok(live.find(({ name }) => name === "aave").args.includes("--submit"));
   assert.ok(live.every(({ args }) => !args.some((arg) => arg.startsWith("--operator-approved"))));
+});
+
+test("Aave demo rounds run only when sending AND borrower A's key was provided", () => {
+  const names = (options) => children(options).map(({ name }) => name);
+  assert.ok(!names({ submit: true, aaveBorrowers: false }).includes("aave-round"));
+  assert.ok(!names({ submit: false, aaveBorrowers: true }).includes("aave-round"));
+  const round = children({ submit: true, aaveBorrowers: true }).find(({ name }) => name === "aave-round");
+  assert.deepEqual(round.args, ["script/aave-round-once.mjs"]);
+  assert.equal(round.every, 10 * 60_000);
 });
 
 test("restart backoff doubles to 5 min and resets after a long run", () => {

@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const submit = process.env.FLASHSQUAD_CLOUD_SUBMIT === "1";
 const stewardEveryMs = Number(process.env.FLASHSQUAD_STEWARD_EVERY_MIN ?? 15) * 60_000;
+const aaveRoundEveryMs = Number(process.env.FLASHSQUAD_AAVE_ROUND_EVERY_MIN ?? 10) * 60_000;
 const log = (event) => console.log(JSON.stringify({ ts: new Date().toISOString(), source: "supervisor", ...event }));
 
 // RPC errors can carry signed calldata or signatures: keep 32-byte hashes (tx links), redact longer hex runs.
@@ -29,7 +30,7 @@ export function checkCloudKeys(path) {
   }
 }
 
-export function children({ submit: sending = submit } = {}) {
+export function children({ submit: sending = submit, aaveBorrowers = Boolean(process.env.FLASHSQUAD_AAVE_BORROWERS) } = {}) {
   const worker = (market) => ["script/lending-worker.mjs", `demo/${market}-worker.json`, "--watch", ...(sending ? ["--submit"] : [])];
   return [
     { name: "feed", args: ["script/worker-feed.mjs"] },
@@ -38,6 +39,8 @@ export function children({ submit: sending = submit } = {}) {
       env: { MORPHO_SCOUT_RPC_URL: process.env.MORPHO_SCOUT_RPC_URL ?? "https://base-sepolia-rpc.publicnode.com" } },
     ...(sending ? [{ name: "cycle", args: ["script/demo-cycle.mjs", "--min-delay=600", "--max-delay=900"] }] : []),
     { name: "steward", args: ["script/steward-agent.mjs", ...(sending ? ["--send"] : [])], every: stewardEveryMs },
+    // Aave demo rounds need borrower A's key (FLASHSQUAD_AAVE_BORROWERS_B64): without it the cloud runs no Aave rounds.
+    ...(sending && aaveBorrowers ? [{ name: "aave-round", args: ["script/aave-round-once.mjs"], every: aaveRoundEveryMs }] : []),
   ];
 }
 
@@ -116,6 +119,14 @@ function keysFromEnv() {
   delete process.env.FLASHSQUAD_CLOUD_KEYS_B64;
   process.env.FLASHSQUAD_TEST_KEY_FILE = path;
   process.env.FLASHSQUAD_LOCAL_SIGNERS = path;
+  // Optional: Aave borrower A for the cloud Aave demo rounds, written the same way.
+  const borrowers = process.env.FLASHSQUAD_AAVE_BORROWERS_B64;
+  if (borrowers) {
+    const borrowerPath = "/tmp/flashsquad-keys/aave-borrowers.json";
+    writeFileSync(borrowerPath, Buffer.from(borrowers, "base64").toString("utf8"), { mode: 0o600 });
+    delete process.env.FLASHSQUAD_AAVE_BORROWERS_B64;
+    process.env.FLASHSQUAD_AAVE_BORROWERS = borrowerPath;
+  }
 }
 
 function main() {
