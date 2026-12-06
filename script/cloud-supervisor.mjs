@@ -16,6 +16,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const submit = process.env.FLASHSQUAD_CLOUD_SUBMIT === "1";
 const stewardEveryMs = Number(process.env.FLASHSQUAD_STEWARD_EVERY_MIN ?? 15) * 60_000;
 const aaveRoundEveryMs = Number(process.env.FLASHSQUAD_AAVE_ROUND_EVERY_MIN ?? 10) * 60_000;
+const billingEveryMs = Number(process.env.FLASHSQUAD_INFERENCE_BILLING_EVERY_MIN ?? 30) * 60_000;
 const log = (event) => console.log(JSON.stringify({ ts: new Date().toISOString(), source: "supervisor", ...event }));
 
 // RPC errors can carry signed calldata or signatures: keep 32-byte hashes (tx links), redact longer hex runs.
@@ -41,6 +42,10 @@ export function children({ submit: sending = submit, aaveBorrowers = Boolean(pro
     { name: "steward", args: ["script/steward-agent.mjs", ...(sending ? ["--send"] : [])], every: stewardEveryMs },
     // Aave demo rounds need borrower A's key (FLASHSQUAD_AAVE_BORROWERS_B64): without it the cloud runs no Aave rounds.
     ...(sending && aaveBorrowers ? [{ name: "aave-round", args: ["script/aave-round-once.mjs"], every: aaveRoundEveryMs }] : []),
+    // AI agents pay for their own model calls from their earned USDC, outside the liquidation path.
+    ...(sending ? [{ name: "billing", args: ["script/inference-billing.mjs", "--send"], every: billingEveryMs }] : []),
+    // The treasury turns its earned USDC into ETH for the agents' gas top-ups.
+    ...(sending ? [{ name: "refuel", args: ["script/treasury-refuel.mjs", "--send"], every: billingEveryMs }] : []),
   ];
 }
 

@@ -60,7 +60,7 @@ test("nothing sends without FLASHSQUAD_CLOUD_SUBMIT=1, and the Steward never get
   assert.ok(dry.every(({ args }) => !args.includes("--submit") && !args.includes("--send")));
   assert.ok(!dry.some(({ name }) => name === "cycle"));
   const live = children({ submit: true, aaveBorrowers: false });
-  assert.deepEqual(live.map(({ name }) => name), ["feed", "aave", "morpho", "cycle", "steward"]);
+  assert.deepEqual(live.map(({ name }) => name), ["feed", "aave", "morpho", "cycle", "steward", "billing", "refuel"]);
   assert.ok(live.find(({ name }) => name === "aave").args.includes("--submit"));
   assert.ok(live.every(({ args }) => !args.some((arg) => arg.startsWith("--operator-approved"))));
 });
