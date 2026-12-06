@@ -1,5 +1,6 @@
 import { createPublicClient, erc20Abi, fallback, formatUnits, http, parseAbi, parseAbiItem, parseEventLogs } from "viem";
-import { baseSepolia } from "viem/chains";
+import { baseSepolia, sepolia } from "viem/chains";
+import { normalize } from "viem/ens";
 import { readApprovedPlan } from "./receipt-plan.mjs";
 
 export const executor = "0x53cd1e3cf7c3bb613a7a31eba84f602de596c2d2";
@@ -17,6 +18,38 @@ const donate = parseAbiItem("event Donate(bytes32 indexed id,address indexed sen
 const gasOracle = "0x420000000000000000000000000000000000000f";
 const gasOracleAbi = parseAbi(["function getOperatorFee(uint256 gasUsed) view returns (uint256)"]);
 const swap = parseAbiItem("event Swap(bytes32 indexed id,address indexed sender,int128 amount0,int128 amount1,uint160 sqrtPriceX96,uint128 liquidity,int24 tick,uint24 fee)");
+const transfer = parseAbiItem("event Transfer(address indexed from,address indexed to,uint256 value)");
+const morphoLiquidate = parseAbiItem("event Liquidate(bytes32 indexed id,address indexed caller,address indexed borrower,uint256 repaidAssets,uint256 repaidShares,uint256 seizedAssets,uint256 badDebtAssets,uint256 badDebtShares)");
+const aaveLiquidation = parseAbiItem("event LiquidationCall(address indexed collateralAsset,address indexed debtAsset,address indexed user,uint256 debtToCover,uint256 liquidatedCollateralAmount,address liquidator,bool receiveAToken)");
+const anyLogs = (receipt, event) => parseEventLogs({ abi: [event], logs: receipt.logs, strict: true });
+const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+// What the receipt proves beyond the payout: the v4 flash draw and repay, the lending protocol's own liquidation event
+// (emitted for our adapter and this borrower), and every executor swap in order. Swap amounts are the executor's
+// deltas: negative is paid, positive received. All values are base-unit strings.
+export function receiptProof({ receipt, executor: executorAddress, manager, adapter, borrower, loan, collateral, principal }) {
+  const loanTransfers = anyLogs(receipt, transfer).filter((event) => same(event.address, loan));
+  const drawn = loanTransfers.filter((event) => same(event.args.from, manager) && same(event.args.to, executorAddress));
+  const morpho = anyLogs(receipt, morphoLiquidate).filter((event) => same(event.args.caller, adapter) && same(event.args.borrower, borrower));
+  const aave = anyLogs(receipt, aaveLiquidation).filter((event) => same(event.args.liquidator, adapter) && same(event.args.user, borrower)
+    && same(event.args.collateralAsset, collateral) && same(event.args.debtAsset, loan));
+  const liquidation = morpho.length === 1 ? { repaid: String(morpho[0].args.repaidAssets), seized: String(morpho[0].args.seizedAssets) }
+    : aave.length === 1 ? { repaid: String(aave[0].args.debtToCover), seized: String(aave[0].args.liquidatedCollateralAmount) } : null;
+  const [currency0] = [loan, collateral].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+  const legs = anyLogs(receipt, swap).filter((event) => same(event.address, manager) && same(event.args.sender, executorAddress))
+    .map(({ args }) => {
+      const loanDelta = same(currency0, loan) ? args.amount0 : args.amount1;
+      const collateralDelta = same(currency0, loan) ? args.amount1 : args.amount0;
+      const sold = loanDelta < 0n ? ["loan", -loanDelta, "collateral", collateralDelta] : ["collateral", -collateralDelta, "loan", loanDelta];
+      return { pool: args.id, fee: args.fee, paid: { side: sold[0], amount: String(sold[1]) }, received: { side: sold[2], amount: String(sold[3]) } };
+    });
+  return {
+    // The first PoolManager -> executor transfer is the flash draw; the plan's principal is what the settlement repaid.
+    flash: drawn.length ? { drawn: String(drawn[0].args.value), repaid: String(principal) } : null,
+    liquidation, legs,
+  };
+}
+
 const strategies = {
   "0x8521e6f46ff54c271b07914de5a0f0dfac4002564e9813c84dda0ad0571561e5": "Morpho",
   "0x22155c634b15d1d99cd3bbf889800c9e1812f097039b60d825ecbe69f8119792": "Aave v3",
@@ -36,6 +69,18 @@ const iso = (seconds) => new Date(Number(seconds) * 1000).toISOString();
 const eventLogs = (receipt, address, event) => parseEventLogs({
   abi: [event], logs: receipt.logs.filter((log) => log.address.toLowerCase() === address.toLowerCase()), strict: true,
 });
+
+// The settlement's track record on ENS (Ethereum Sepolia): the Scout's name holds the winner of each settlement,
+// written by the worker after the settlement confirms. null until written.
+export const scoutName = "scout.flashsquad.eth";
+export function createEnsReader(rpc = "https://ethereum-sepolia-rpc.publicnode.com") {
+  const client = createPublicClient({ chain: sepolia, transport: http(rpc, { timeout: 10_000, retryCount: 0 }) });
+  return async (hash) => {
+    const key = `flashsquad.winner:${baseSepolia.id}:${hash.toLowerCase()}`;
+    const value = await client.getEnsText({ name: normalize(scoutName), key });
+    return value ? { name: scoutName, key, value } : null;
+  };
+}
 
 export function createBaseSource(rpc, address = executor) {
   const defaultRpc = baseSepolia.rpcUrls.default.http[0];
@@ -109,12 +154,16 @@ export function createBaseSource(rpc, address = executor) {
       const executionWei = receipt.gasUsed * receipt.effectiveGasPrice;
       const fullFee = receipt.l1Fee == null || operatorFee === null ? null : String(executionWei + receipt.l1Fee + operatorFee);
       const plan = readApprovedPlan({ transaction, executor: address, governedAccount: identities.governedAccount, risk: identities.risk, payout: p });
+      const proof = receiptProof({ receipt, executor: address, manager: identities.manager, adapter: policy.adapter,
+        borrower: p.borrower, loan: loan.address, collateral: collateral.address, principal: p.principal });
       return {
         id: `84532-${log.transactionHash}-${log.logIndex}`,
         hash: log.transactionHash, block: String(log.blockNumber), borrower: p.borrower, timestamp: iso(block.timestamp),
         protocol: strategies[p.strategyId] ?? "Liquidation strategy",
         loan, collateral, winner, swaps: swaps.length, executionGasWei: String(executionWei), networkFeeWei: fullFee,
-        transactionIndex: receipt.transactionIndex, logIndex: log.logIndex, pool: matchingDonation?.args.id, plan,
+        transactionIndex: receipt.transactionIndex, logIndex: log.logIndex, pool: matchingDonation?.args.id, plan, proof,
+        rebateFee: policy.rebatePool.fee, version: String(p.version),
+        governance: plan ? { account: identities.governedAccount, risk: identities.risk, broadcaster: transaction.from } : null,
         amounts: Object.fromEntries(Object.entries(p).filter(([, value]) => typeof value === "bigint").map(([key, value]) => [key, String(value)])),
       };
     },

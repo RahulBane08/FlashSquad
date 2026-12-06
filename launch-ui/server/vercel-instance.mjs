@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { createBaseSource, executor, firstBlock } from "./base-source.mjs";
+import { createBaseSource, createEnsReader, executor, firstBlock } from "./base-source.mjs";
 import { createDeskCache } from "./index-cache.mjs";
 import { createServerlessDesk } from "./serverless-desk.mjs";
 
@@ -9,10 +9,10 @@ const startBlock = BigInt(process.env.FLASHSQUAD_UI_FIRST_BLOCK ?? firstBlock);
 export const desk = createServerlessDesk({
   cache: createDeskCache({
     source: createBaseSource(process.env.FLASHSQUAD_UI_RPC ?? "https://base-sepolia-rpc.publicnode.com"),
-    firstBlock: startBlock,
-    indexId: `v2:84532:${executor}:${startBlock}`,
-    seedPath: fileURLToPath(new URL("../state/base-sepolia-v2.json", import.meta.url)),
-    statePath: "/tmp/flashsquad-desk/base-sepolia-v2.json",
+    firstBlock: startBlock, ensReader: createEnsReader(process.env.FLASHSQUAD_UI_ENS_RPC),
+    indexId: `v3:84532:${executor}:${startBlock}`,
+    seedPath: fileURLToPath(new URL("../state/base-sepolia-v3.json", import.meta.url)),
+    statePath: "/tmp/flashsquad-desk/base-sepolia-v3.json",
     chunkBudget: 12,
   }),
 });

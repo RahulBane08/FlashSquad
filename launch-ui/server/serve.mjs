@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createBaseSource, executor, firstBlock } from "./base-source.mjs";
+import { createBaseSource, createEnsReader, executor, firstBlock } from "./base-source.mjs";
 import { createDeskCache } from "./index-cache.mjs";
 import { readTelemetry } from "./telemetry.mjs";
 
@@ -13,9 +13,9 @@ const startBlock = BigInt(process.env.FLASHSQUAD_UI_FIRST_BLOCK ?? firstBlock);
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const index = createDeskCache({
   source: createBaseSource(process.env.FLASHSQUAD_UI_RPC ?? "https://base-sepolia-rpc.publicnode.com"),
-  firstBlock: startBlock,
-  indexId: `v2:84532:${executor}:${startBlock}`,
-  statePath: process.env.FLASHSQUAD_UI_INDEX ?? fileURLToPath(new URL("../state/base-sepolia-v2.json", import.meta.url)),
+  firstBlock: startBlock, ensReader: createEnsReader(process.env.FLASHSQUAD_UI_ENS_RPC),
+  indexId: `v3:84532:${executor}:${startBlock}`,
+  statePath: process.env.FLASHSQUAD_UI_INDEX ?? fileURLToPath(new URL("../state/base-sepolia-v3.json", import.meta.url)),
   telemetryReader: () => readTelemetry(process.env.FLASHSQUAD_UI_TELEMETRY),
 });
 
