@@ -41,7 +41,7 @@ export function notableSettlements(records, holds = []) {
     const row = [...holds].sort((a, b) => (b.ts ?? "").localeCompare(a.ts ?? "")).find((item) => pattern.test(item.message ?? ""));
     if (row) rows.push({ id: row.id, kind, title, ts: row.ts, tx_hash: row.tx_hash, detail: row.message });
   };
-  hold(/^Operator cancelled/, "hold_cancelled", "Steward change held on chain, cancelled by the operator");
-  hold(/^Operator approved/, "hold_approved", "Steward change held on chain, approved by the operator");
+  hold(/^Operator cancelled/, "hold_cancelled", "AI strategy change held on chain, cancelled by a human");
+  hold(/^Operator approved/, "hold_approved", "AI strategy change held on chain, approved by a human");
   return rows.slice(0, notableLimit);
 }

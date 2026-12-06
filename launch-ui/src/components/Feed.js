@@ -6,9 +6,13 @@ import { Reveal, SectionHead } from "./Primitives";
 
 const FILTERS = ["all", "scout", "sniper", "risk", "executor", "steward", "split"];
 
+// The Steward governs the strategy rather than settling liquidations, so it has no payout or ENS name.
+const STEWARD = { id: "steward", name: "Steward", ens: "AI strategy agent",
+  role: "Proposes strategy changes, such as which pools to use. The chain holds each change until a human operator approves or cancels it." };
+
 const Roster = ({ agents }) => (
   <div className="space-y-px bg-[var(--line)] border border-[var(--line)]" data-testid="agent-roster">
-    {agents.map((a) => (
+    {[...agents, STEWARD].map((a) => (
       <div key={a.id} className="bg-[var(--bg)] p-5" data-testid={`agent-card-${a.id}`}>
         <div className="flex items-center justify-between gap-3">
           <span className="font-display font-bold uppercase text-2xl" style={{ color: AGENT_COLOR[a.id] }}>{a.name}</span>
@@ -77,7 +81,7 @@ export const Feed = ({ activity, agents, onOpen }) => {
   return (
     <section id="feed" className="max-w-[1440px] mx-auto px-5 md:px-10 py-24 md:py-36" data-testid="feed-section">
       <SectionHead index="02" kicker="Activity feed" title={<>The desk,<br />line by line</>}>
-        View confirmed transactions and payouts alongside available worker reports.
+        View confirmed transactions and payouts alongside the agents' own reports.
       </SectionHead>
       <div className="grid lg:grid-cols-12 gap-10">
         <Reveal className="lg:col-span-4 lg:sticky lg:top-24 self-start">

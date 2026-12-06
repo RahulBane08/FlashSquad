@@ -2,7 +2,7 @@ import { motion, useScroll, useTransform } from "framer-motion";
 import { useRef } from "react";
 import { DeskVisual } from "./DeskVisual";
 
-const LINES = ["Liquidate.", "Settle.", "Share it with LPs."];
+const LINES = ["Liquidations", "that pay", "liquidity providers"];
 
 const MaskedLine = ({ text, i }) => (
   <span className="block overflow-hidden pb-[0.06em]">
@@ -45,7 +45,7 @@ export const Hero = ({ desk, replay, sourceStatus }) => {
           <span className="text-[var(--ignite)]">● Pad 01</span>
           <span>Uniswap v4 flash accounting</span>
         </motion.div>
-        <h1 className="font-display font-black uppercase leading-[0.86] tracking-tight text-[15vw] sm:text-7xl md:text-8xl lg:text-[9.5rem]" data-testid="hero-headline">
+        <h1 className="hero-headline font-display font-black uppercase leading-[0.86] tracking-tight" aria-label={LINES.join(" ")} data-testid="hero-headline">
           {LINES.map((l, i) => (
             <MaskedLine key={l} text={l} i={i} />
           ))}
@@ -57,7 +57,8 @@ export const Hero = ({ desk, replay, sourceStatus }) => {
           className="mt-8 max-w-xl text-base md:text-lg text-[var(--ink-2)] leading-relaxed"
         >
           FlashSquad is an autonomous liquidation desk. Four agents find, plan, sign and execute one atomic transaction, then
-          split the confirmed surplus between Uniswap v4 LPs, the agents and the treasury.
+          split the confirmed surplus between Uniswap v4 LPs, the agents and the treasury. A fifth, the Steward, tunes the
+          strategy, and every change it proposes waits on chain for a human.
         </motion.p>
         <div className="mt-14 md:mt-20">
           {sourceStatus}

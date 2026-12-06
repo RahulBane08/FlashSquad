@@ -16,3 +16,4 @@
 /* Notable settlements: one column on phones, five on wider screens (plain CSS: the Tailwind build is precompiled). */
 .notable-row { display: grid; grid-template-columns: 1fr; gap: 0.25rem 1rem; align-items: center; }
 @media (min-width: 768px) { .notable-row { grid-template-columns: 150px 1fr 140px 170px 120px; } }
+.hero-headline { font-size: clamp(2.25rem, 9.5vw, 7.5rem); }

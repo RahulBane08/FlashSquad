@@ -12,7 +12,7 @@ export const Notable = ({ notable, captureIds, onOpen, explorer = "https://sepol
     <section id="notable" className="relative py-24 md:py-36 border-t border-[var(--line)]" data-testid="notable-section">
       <div className="max-w-[1440px] mx-auto px-5 md:px-10">
         <SectionHead index="★" kicker="Notable settlements" title={<>Worth<br />a look</>}>
-          Pinned automatically from the full on-chain history: every liquidation on the real Aave market, the latest win of each route, and the latest Steward holds the operator reviewed.
+          Pinned automatically from the full on-chain history: every liquidation on the real Aave market, the latest win of each route, and the latest change proposed by the Steward (our AI strategy agent) that the chain held until a human operator decided.
         </SectionHead>
         <div className="border-t border-[var(--line)]">
           {notable.map((row, i) => {

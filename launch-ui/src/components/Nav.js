@@ -6,6 +6,7 @@ import { SOURCE_LABEL } from "../lib/api";
 const LINKS = [
   ["desk", "Desk"],
   ["feed", "Feed"],
+  ["notable", "Notable"],
   ["captures", "Captures"],
   ["ledger", "Ledger"],
 ];
