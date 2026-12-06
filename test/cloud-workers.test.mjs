@@ -94,6 +94,10 @@ test("Steward outcomes become fixed feed lines without the model's text", () => 
   assert.equal(JSON.parse(stewardLine(JSON.stringify({ ts, outcome: "ALLOWED", hash: tx(6) }))).kind, "steward_allowed");
   const held = JSON.parse(stewardLine(JSON.stringify({ ts, outcome: "HELD_LOCALLY", error: "needs an operator" })));
   assert.deepEqual(held, { chainId: 84532, market: "Morpho", kind: "steward_held", ts });
+  // A hold filed on chain links its time-lock request; a local hold never carries a hash.
+  const onchain = JSON.parse(stewardLine(JSON.stringify({ ts, outcome: "HELD_ONCHAIN", txId: "62", requestTx: tx(7), hash: tx(7) })));
+  assert.deepEqual(onchain, { chainId: 84532, market: "Morpho", kind: "steward_held", ts, transaction: tx(7) });
+  assert.equal(Object.hasOwn(JSON.parse(stewardLine(JSON.stringify({ ts, outcome: "HELD_LOCALLY", hash: tx(8) }))), "transaction"), false);
   assert.equal(JSON.parse(stewardLine(JSON.stringify({ ts, mode: "dry-run", simulated: "REJECTED" }))).kind, "steward_proposed");
   for (const outcome of ["SENT", "NONE", "INVALID"]) assert.equal(stewardLine(JSON.stringify({ ts, mode: "sent", outcome, hash: tx(7) })), null);
 });

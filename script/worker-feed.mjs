@@ -76,7 +76,8 @@ export function createCaptureStore({ path = capturePath, seed = seedPath, limit 
 
 // The Steward's history (steward.ndjson) as strict feed lines: a fixed kind per final outcome and the tx hash, nothing
 // else. The model's free text (reason, requests, errors) never reaches the desk.
-const stewardKinds = { REJECTED: "steward_rejected", ALLOWED: "steward_allowed", HELD_LOCALLY: "steward_held" };
+// HELD_ONCHAIN is a Bloxchain time-lock request waiting for the operator: shown as held, with its request transaction.
+const stewardKinds = { REJECTED: "steward_rejected", ALLOWED: "steward_allowed", HELD_LOCALLY: "steward_held", HELD_ONCHAIN: "steward_held" };
 export function stewardLine(line) {
   let entry;
   try { entry = JSON.parse(line); } catch { return null; }
@@ -85,7 +86,7 @@ export function stewardLine(line) {
   if (!kind) return null;
   const transaction = typeof entry.hash === "string" && hash.test(entry.hash) ? entry.hash.toLowerCase() : undefined;
   return JSON.stringify({ chainId: 84532, market: "Morpho", kind, ts: new Date(Date.parse(entry.ts)).toISOString(),
-    ...(transaction && kind !== "steward_held" ? { transaction } : {}) });
+    ...(transaction && (kind !== "steward_held" || entry.outcome === "HELD_ONCHAIN") ? { transaction } : {}) });
 }
 
 export async function buildFeed(store, { telemetry = telemetryPath,
