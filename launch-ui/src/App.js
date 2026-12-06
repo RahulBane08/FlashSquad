@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "@/App.css";
 import { useDeskData } from "./lib/useDeskData";
-import { startLenis, lenisRef } from "./lib/lenis";
+import { startLenis, scrollToId } from "./lib/lenis";
 import { Nav } from "./components/Nav";
 import { Hero } from "./components/Hero";
 import { Marquee } from "./components/Marquee";
@@ -15,6 +15,8 @@ function App() {
   const { config, desk, captures, activity, ledger, sources, disconnected } = useDeskData();
   const [openId, setOpenId] = useState(null);
   const [replay, setReplay] = useState(null);
+  const pendingReplay = useRef(null);
+  const rebatePools = config?.rebate_pools?.filter((pool) => pool?.label);
 
   useEffect(() => {
     const stop = startLenis();
@@ -22,12 +24,18 @@ function App() {
   }, []);
 
   const onReplay = (cap) => {
+    pendingReplay.current = cap;
     setOpenId(null);
+  };
+
+  const onDrawerClosed = (event) => {
+    const cap = pendingReplay.current;
+    if (!cap) return;
+    pendingReplay.current = null;
+    event.preventDefault();
+    scrollToId("desk-visual", { force: true, immediate: true });
+    document.getElementById("desk-replay")?.focus({ preventScroll: true });
     setReplay((r) => ({ cap, key: (r?.key ?? 0) + 1 }));
-    setTimeout(() => {
-      if (lenisRef.current) lenisRef.current.scrollTo(0);
-      else window.scrollTo({ top: 0, behavior: "smooth" });
-    }, 350);
   };
 
   const sourceStatus = (
@@ -53,10 +61,10 @@ function App() {
         <Marquee />
         <Feed activity={activity} agents={config?.agents} onOpen={setOpenId} />
         <Captures captures={captures} onOpen={setOpenId} />
-        <Ledger ledger={ledger} captures={captures} onOpen={setOpenId} />
+        <Ledger ledger={ledger} captures={captures} onOpen={setOpenId} rebatePools={rebatePools} />
       </main>
-      <Footer config={config} />
-      <CaptureDrawer id={openId} capture={captures.find((capture) => capture.id === openId)} onClose={() => setOpenId(null)} onReplay={onReplay} explorer={config?.explorer} />
+      <Footer config={config} rebatePools={rebatePools} />
+      <CaptureDrawer id={openId} capture={captures.find((capture) => capture.id === openId)} onClose={() => setOpenId(null)} onReplay={onReplay} onCloseAutoFocus={onDrawerClosed} explorer={config?.explorer} />
     </div>
   );
 }

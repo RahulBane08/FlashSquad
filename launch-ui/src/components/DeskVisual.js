@@ -103,7 +103,7 @@ export const DeskVisual = ({ desk, replay }) => {
   const confirmed = cap?.status === "confirmed";
 
   return (
-    <div style={{ perspective: 1600 }} onMouseMove={onMove} onMouseLeave={() => { mx.set(0); my.set(0); }}>
+    <div id="desk-visual" style={{ perspective: 1600 }} onMouseMove={onMove} onMouseLeave={() => { mx.set(0); my.set(0); }}>
       <motion.div
         style={{ rotateX: rx, rotateY: ry, transformStyle: "preserve-3d" }}
         initial={{ opacity: 0, y: 40 }}
@@ -120,9 +120,10 @@ export const DeskVisual = ({ desk, replay }) => {
           </div>
           <div className="flex items-center gap-4">
             <span className="font-mono text-xs text-[var(--ink-2)]" data-testid="desk-stage-clock">
-              {step < 0 ? "T— IDLE" : `T+${String(step * 3).padStart(2, "0")}s · ${STAGES[step]}`}
+              {step < 0 ? "Idle" : STAGES[step]}
             </span>
             <button
+              id="desk-replay"
               onClick={() => setRunKey((k) => k + 1)}
               disabled={!cap}
               data-testid="desk-replay-button"

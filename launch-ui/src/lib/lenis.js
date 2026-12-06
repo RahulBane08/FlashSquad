@@ -18,9 +18,10 @@ export const startLenis = () => {
   };
 };
 
-export const scrollToId = (id) => {
+export const scrollToId = (id, options) => {
   const el = document.getElementById(id);
   if (!el) return;
-  if (lenisRef.current) lenisRef.current.scrollTo(el, { offset: -72 });
+  if (lenisRef.current) lenisRef.current.scrollTo(el, { offset: -72, ...options });
+  else if (options?.immediate) window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 72, behavior: "instant" });
   else el.scrollIntoView({ behavior: "smooth" });
 };

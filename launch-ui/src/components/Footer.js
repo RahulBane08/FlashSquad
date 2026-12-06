@@ -1,7 +1,7 @@
 import { Logo } from "./Logo";
 import { short } from "../lib/api";
 
-export const Footer = ({ config }) => (
+export const Footer = ({ config, rebatePools }) => (
   <footer className="relative border-t border-[var(--line)] overflow-hidden" data-testid="site-footer">
     <img src="/img/trail.jpg" alt="Long exposure of a rocket launch trail" className="absolute inset-0 w-full h-full object-cover opacity-30 grayscale" />
     <div className="absolute inset-0 bg-gradient-to-t from-[#07080b] via-[#07080b]/80 to-[#07080b]/40" />
@@ -15,7 +15,11 @@ export const Footer = ({ config }) => (
         </div>
         <div className="md:col-span-5 font-mono text-xs space-y-2 text-[var(--ink-2)]">
           <div className="flex justify-between gap-4"><span>Executor contract</span><span className="text-[var(--ink)]">{short(config?.contract?.address)}</span></div>
-          <div className="flex justify-between gap-4"><span>LP rebate pools</span><span className="text-[var(--ink)]">{config?.rebate_pool_count ?? short(config?.lp_pool?.address)}</span></div>
+          <div className="flex justify-between gap-4"><span>LP rebate pools</span>
+            {rebatePools?.length ? (
+              <ul className="text-[var(--ink)] text-right">{rebatePools.map((pool) => <li key={pool.id}>{pool.label}</li>)}</ul>
+            ) : <span>Labels unavailable</span>}
+          </div>
           <div className="flex justify-between gap-4"><span>Governance</span><span className="text-[var(--ink)]">ParticleCS</span></div>
         </div>
       </div>

@@ -17,6 +17,7 @@ const inferenceSuggestions = {
 };
 
 const ensApp = "https://sepolia.app.ens.domains";
+const brief = (value, token) => Number(formatUnits(BigInt(value), token.decimals)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const shortAddress = (value) => `${value.slice(0, 6)}…${value.slice(-4)}`;
 const poolLabel = (protocol, market, fee) => `${protocol} · ${market} ${fee == null ? "" : `${Number(fee) / 10_000}%`}`.trim();
 
@@ -40,10 +41,10 @@ function captureView(record, workerCapture) {
   const governance = record.governance;
   const timeline = [
     { agent: "scout", kind: "found", message: `Borrower ${shortAddress(record.borrower)} on ${protocol} ${market} was liquidatable.` },
-    ...(governance ? [{ agent: "risk", kind: "signed", message: `Risk ${shortAddress(governance.risk)} signed the plan (${steps} swap ${steps === 1 ? "leg" : "legs"}, min surplus ${format(record.plan.minimum, loan)} ${token}) under policy v${record.version}.` }] : []),
+    ...(governance ? [{ agent: "risk", kind: "signed", message: `Risk ${shortAddress(governance.risk)} signed the plan (${steps} swap ${steps === 1 ? "leg" : "legs"}, min surplus ${brief(record.plan.minimum, loan)} ${token}) under policy v${record.version}.` }] : []),
     { agent: "executor", kind: "confirmed", message: `${protocol} liquidation confirmed at block ${block}.` },
     ...(winner === "sniper" ? [{ agent: "sniper", kind: "paid", message: "The executor paid the Sniper share on-chain." }] : []),
-    { agent: "split", kind: "payout", message: `${format(amounts.donation, loan)} ${token} rebated to active LPs.` },
+    { agent: "split", kind: "payout", message: `${brief(amounts.donation, loan)} ${token} rebated to active LPs.` },
   ].map((entry) => ({ ...entry, ts: timestamp, source: "onchain", capture_id: id }));
   const view = {
     id, source: "onchain", status: "confirmed", chain, protocol, market, settled_at: timestamp,
@@ -71,7 +72,7 @@ function captureView(record, workerCapture) {
     routes: {},
     ...(record.pool ? { rebate_pool: record.pool } : {}),
     ...(record.plan ? { min_surplus: { amount: format(record.plan.minimum, loan), token } } : {}),
-    sniper: { outcome: winner === "sniper" ? "proposed_better" : null, summary: "Inference and rejected quotes are not recorded in the receipt." },
+    sniper: { outcome: winner === "sniper" ? "proposed_better" : null, summary: "Inference and rejected quotes come from the worker feed, which has no record of this capture." },
     risk: { decision: "approved", reason: "The governed executor settled the approved plan." },
     executor: {
       state: "confirmed", block, tx_hash: hash,

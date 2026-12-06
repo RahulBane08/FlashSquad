@@ -14,19 +14,18 @@ const Block = ({ title, children, testid }) => (
 );
 
 const Health = ({ hf }) => {
-  if (hf == null) return <p className="text-sm text-[var(--ink-2)]" data-testid="drawer-health-factor">Health factor at discovery wasn’t recorded in the receipt.</p>;
+  if (hf == null) return <p className="text-sm text-[var(--ink-2)]" data-testid="drawer-health-factor">Health factor is recorded by the Scout worker at discovery, and the worker feed has no record of this capture.</p>;
   const pct = Math.min(100, Math.max(0, ((hf - 0.9) / 0.2) * 100));
   return (
     <div data-testid="drawer-health-factor">
       <div className="flex items-end gap-3">
-        <span className="font-display font-black text-6xl leading-none text-rose-300">{hf?.toFixed(3)}</span>
-        <span className="text-sm text-[var(--ink-2)] pb-1">health factor · liquidatable below 1.000</span>
+        <span className="font-display font-black text-6xl leading-none text-rose-300">{Number(hf).toFixed(3)}</span>
+        <span className="text-sm text-[var(--ink-2)] pb-1">health factor at discovery</span>
       </div>
       <div className="relative mt-4 h-2 bg-[var(--surface-2)]">
         <div className="absolute inset-y-0 left-1/2 w-px bg-[var(--ink)]" />
         <motion.div className="absolute inset-y-0 left-0 bg-rose-400" initial={{ width: 0 }} animate={{ width: `${pct}%` }} transition={{ duration: 0.9 }} />
       </div>
-      <div className="flex justify-between font-mono text-[11px] text-[var(--ink-2)] mt-1.5"><span>0.90</span><span>1.00</span><span>1.10</span></div>
     </div>
   );
 };
@@ -39,15 +38,119 @@ const RouteCard = ({ name, r, token, selected, max }) => (
     </div>
     {r ? (
       <>
-        <div className="font-display font-bold text-3xl mt-2">{fmt(r.surplus, token)} <span className="text-sm text-[var(--ink-2)]">{token}</span></div>
-        <div className="mt-2 h-1 bg-[var(--surface-2)]"><div className="h-full bg-[var(--ink)]" style={{ width: `${(r.surplus / max) * 100}%` }} /></div>
-        {r.gas_eth != null && <div className="font-mono text-[11px] text-[var(--ink-2)] mt-2">gas {r.gas_eth} ETH · {r.legs?.length} legs</div>}
+        {r.surplus == null ? <p className="text-sm mt-2">Surplus estimate unavailable.</p> : (
+          <>
+            <div className="font-display font-bold text-3xl mt-2">{fmt(r.surplus, token)} <span className="text-sm text-[var(--ink-2)]">{token}</span></div>
+            <div className="mt-2 h-1 bg-[var(--surface-2)]"><div className="h-full bg-[var(--ink)]" style={{ width: `${(r.surplus / max) * 100}%` }} /></div>
+          </>
+        )}
+        {(r.gas_eth != null || r.legs) && <div className="font-mono text-[11px] text-[var(--ink-2)] mt-2">
+          {[r.gas_eth != null && `gas ${r.gas_eth} ETH`, r.legs && `${r.legs.length} legs`].filter(Boolean).join(" · ")}
+        </div>}
       </>
     ) : (
       <div className="text-sm text-[var(--ink-2)] mt-2">No quote was recorded for this route.</div>
     )}
   </div>
 );
+
+const quantity = (value) => value?.amount == null ? null
+  : [fmt(value.amount, value.token), value.token].filter(Boolean).join(" ");
+
+const Address = ({ address, explorer }) => explorer
+  ? <a href={`${explorer}/address/${address}`} title={address} target="_blank" rel="noreferrer" className="text-[var(--ignite)] hover:underline">{short(address)}</a>
+  : <span title={address}>{short(address)}</span>;
+
+const Fact = ({ label, children }) => children == null ? null : (
+  <div className="break-words"><div className="text-[var(--ink-2)]">{label}</div>{children}</div>
+);
+
+const SwapLegs = ({ legs }) => (
+  <ol className="space-y-1.5 text-sm">
+    {legs.map((leg, i) => (
+      <li key={i}>
+        Sold {quantity(leg.paid) ?? "amount unavailable"} → bought {quantity(leg.received) ?? "amount unavailable"}
+        {(leg.pool_label || leg.pool) && <> · <span title={leg.pool}>{leg.pool_label || short(leg.pool)}</span></>}
+      </li>
+    ))}
+  </ol>
+);
+
+const TrackCard = ({ title, children }) => (
+  <div className="border border-[var(--line)] p-4 space-y-2">
+    <h3 className="font-display font-bold text-xl">{title}</h3>
+    {children}
+  </div>
+);
+
+const TrackContributions = ({ proof, explorer }) => {
+  const { uniswap, particlecs, ens } = proof ?? {};
+  const { flash, legs, donation } = uniswap ?? {};
+  const drawn = quantity(flash?.drawn);
+  const repaid = quantity(flash?.repaid);
+  const donated = quantity(donation);
+  const donationPool = donation?.pool_label || (donation?.pool && short(donation.pool));
+  const accounts = [
+    ["Governed account", particlecs?.governed_account],
+    ["Risk signer (meta-transaction requester)", particlecs?.risk_signer],
+    ["Broadcaster", particlecs?.broadcaster],
+  ].filter(([, address]) => address);
+  const version = particlecs?.policy_version;
+  const minSurplus = quantity(particlecs?.min_surplus);
+  const steps = particlecs?.steps;
+  const names = Object.entries({
+    Scout: ens?.names?.scout,
+    Sniper: ens?.names?.sniper,
+    Risk: ens?.names?.risk,
+    Executor: ens?.names?.executor,
+  }).filter(([, name]) => name);
+  const record = ens?.record;
+  const recordText = [[record?.name, record?.key].filter(Boolean).join(" · "), record?.value]
+    .filter((part) => part != null && part !== "").join(" = ");
+  return (
+    <Block title="05 · Track contributions">
+      <div className="space-y-4">
+        <TrackCard title="Uniswap v4">
+          <div className="grid grid-cols-2 gap-3 font-mono text-xs">
+            <Fact label="Flash drawn">{drawn}</Fact>
+            <Fact label="Flash repaid">{repaid}</Fact>
+            <Fact label="LP donation">{[donated, donationPool].filter(Boolean).join(" · ") || null}</Fact>
+          </div>
+          {legs && <div className="space-y-1.5">
+            <div className="label">{legs.length} swap {legs.length === 1 ? "leg" : "legs"}</div>
+            {legs.length > 0 && <SwapLegs legs={legs} />}
+          </div>}
+          {!drawn && !repaid && !donated && !donationPool && !legs &&
+            <p className="text-sm text-[var(--ink-2)]">Uniswap execution details unavailable.</p>}
+          <p className="text-sm text-[var(--ink-2)]">Flash accounting funds the liquidation; the surplus is donated to in-range LPs.</p>
+        </TrackCard>
+        <TrackCard title="ParticleCS · Bloxchain">
+          <div className="grid grid-cols-2 gap-3 font-mono text-xs">
+            {accounts.map(([label, address]) => <Fact key={label} label={label}><Address address={address} explorer={explorer} /></Fact>)}
+            <Fact label="Policy version">{version}</Fact>
+            <Fact label="Minimum surplus">{minSurplus}</Fact>
+            <Fact label="Steps">{Array.isArray(steps) ? (
+              steps.length ? <ol className="space-y-1">{steps.map((step, i) => <li key={i}>{typeof step === "object" ? JSON.stringify(step) : step}</li>)}</ol> : steps.length
+            ) : steps && typeof steps === "object" ? JSON.stringify(steps) : steps}</Fact>
+          </div>
+          {version != null && <p className="text-sm text-[var(--ink-2)]">Risk signed the plan; the governed account executed it under policy v{version}.</p>}
+          {!accounts.length && version == null && minSurplus == null && steps == null &&
+            <p className="text-sm text-[var(--ink-2)]">ParticleCS proof unavailable.</p>}
+        </TrackCard>
+        <TrackCard title="ENS">
+          {names.length > 0 && <div className="grid grid-cols-2 gap-3 font-mono text-xs">
+            {names.map(([agent, name]) => <Fact key={agent} label={agent}>{name}</Fact>)}
+          </div>}
+          <p className="break-words text-sm">
+            {recordText ? (ens.url ? (
+              <a href={ens.url} target="_blank" rel="noreferrer" className="text-[var(--ignite)] hover:underline">{recordText}</a>
+            ) : recordText) : record ? "Track record details unavailable." : "Track record not written yet."}
+          </p>
+        </TrackCard>
+      </div>
+    </Block>
+  );
+};
 
 const Body = ({ c, explorer, onReplay }) => {
   const token = c.debt?.token;
@@ -56,24 +159,39 @@ const Body = ({ c, explorer, onReplay }) => {
   const max = Math.max(liq?.surplus || 0, comb?.surplus || 0) || 1;
   const inf = c.sniper?.inference;
   const tx = c.executor?.tx_hash;
+  const legs = c.proof?.uniswap?.legs;
+  const seized = c.liquidation?.seized;
+  const collateral = c.collateral?.amount == null ? seized : c.collateral;
+  const minSurplus = quantity(c.min_surplus) ?? quantity(c.proof?.particlecs?.min_surplus);
+  const gas = c.executor?.execution_gas_eth ?? c.executor?.gas_eth;
   return (
     <>
       <Block title="01 · Borrower"><Health hf={c.borrower?.health_factor} />
         <div className="grid grid-cols-2 gap-3 mt-5 font-mono text-xs">
-          <div><div className="text-[var(--ink-2)]">Collateral</div>{fmt(c.collateral?.amount, c.collateral?.token)} {c.collateral?.token}</div>
-          <div><div className="text-[var(--ink-2)]">Debt</div>{fmt(c.debt?.amount, token)} {token}</div>
-          <div className="col-span-2"><div className="text-[var(--ink-2)]">Borrower</div>{short(c.borrower?.address)}</div>
+          <Fact label="Collateral">{quantity(collateral) ?? "Amount unavailable"}</Fact>
+          <Fact label="Debt">{quantity(c.debt) ?? "Amount unavailable"}</Fact>
+          <Fact label="Repaid">{quantity(c.liquidation?.repaid) ?? "Amount unavailable"}</Fact>
+          <Fact label="Seized">{quantity(seized) ?? "Amount unavailable"}</Fact>
+          <Fact label="Liquidation venue">{c.liquidation?.venue}</Fact>
+          <Fact label="Borrower">{c.borrower?.address ? <Address address={c.borrower.address} explorer={explorer} /> : "Address unavailable"}</Fact>
         </div>
       </Block>
       <Block title="02 · Route estimates" testid="drawer-routes">
-        <div className="grid sm:grid-cols-2 gap-3">
-          <RouteCard name="liquidation_only" r={liq} token={token} selected={c.selected_route === "liquidation_only"} max={max} />
-          <RouteCard name="combined" r={comb} token={token} selected={c.selected_route === "combined"} max={max} />
-        </div>
-        <p className="mt-4 text-sm leading-relaxed" data-testid="drawer-selection-reason"><span className="text-[var(--ignite)]">Why: </span>{c.selection_reason}</p>
-        <div className="mt-3 font-mono text-[11px] text-[var(--ink-2)]">{c.min_surplus?.amount == null
+        {liq || comb ? (
+          <div className="grid sm:grid-cols-2 gap-3">
+            <RouteCard name="liquidation_only" r={liq} token={token} selected={c.selected_route === "liquidation_only"} max={max} />
+            <RouteCard name="combined" r={comb} token={token} selected={c.selected_route === "combined"} max={max} />
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {(legs?.length > 0 || c.status === "confirmed") && <div className="label">Executed on-chain</div>}
+            {legs?.length > 0 ? <SwapLegs legs={legs} /> : <p className="text-sm text-[var(--ink-2)]">Route details unavailable.</p>}
+          </div>
+        )}
+        <p className="mt-4 text-sm leading-relaxed" data-testid="drawer-selection-reason"><span className="text-[var(--ignite)]">Why: </span>{c.selection_reason || "Route selection reason unavailable."}</p>
+        <div className="mt-3 font-mono text-[11px] text-[var(--ink-2)]">{minSurplus == null
           ? "Minimum surplus is unavailable in the receipt summary."
-          : `On-chain min surplus: ${fmt(c.min_surplus.amount, token)} ${token}`}</div>
+          : `On-chain min surplus: ${minSurplus}`}</div>
       </Block>
       <Block title="03 · Sniper inference" testid="drawer-inference">
         {inf?.ran ? (
@@ -96,25 +214,26 @@ const Body = ({ c, explorer, onReplay }) => {
           <div className="text-sm"><span className="uppercase font-mono text-xs mr-2">{c.risk?.decision}</span>{c.risk?.reason}</div>
         </div>
       </Block>
-      <Block title="05 · Receipt" testid="drawer-receipt">
-        {tx ? (
+      <TrackContributions proof={c.proof} explorer={explorer} />
+      <Block title="06 · Receipt" testid="drawer-receipt">
+        {!isPlaceholder(tx) ? (
           <div className="font-mono text-xs space-y-1.5">
             <div className="flex justify-between"><span className="text-[var(--ink-2)]">State</span><StatusBadge status={c.executor?.state} /></div>
-            <div className="flex justify-between"><span className="text-[var(--ink-2)]">Block</span>{c.executor?.block}</div>
-            <div className="flex justify-between"><span className="text-[var(--ink-2)]">{c.executor?.execution_gas_eth ? "Execution gas" : "Gas"}</span>{c.executor?.execution_gas_eth ?? c.executor?.gas_eth ?? "—"} ETH</div>
+            <div className="flex justify-between"><span className="text-[var(--ink-2)]">Block</span>{c.executor?.block ?? "Unavailable"}</div>
+            <div className="flex justify-between"><span className="text-[var(--ink-2)]">{c.executor?.execution_gas_eth != null ? "Execution gas" : "Gas"}</span>{gas == null ? "Unavailable" : `${gas} ETH`}</div>
             {c.executor?.network_fee_eth != null && <div className="flex justify-between"><span className="text-[var(--ink-2)]">Total network fee</span>{c.executor.network_fee_eth} ETH</div>}
-            {c.executor?.cost_reserve && <div className="flex justify-between"><span className="text-[var(--ink-2)]">Executor cost reserve</span>{fmt(c.executor.cost_reserve.amount, c.executor.cost_reserve.token)} {c.executor.cost_reserve.token}</div>}
+            {c.executor?.cost_reserve?.amount != null && <div className="flex justify-between"><span className="text-[var(--ink-2)]">Executor cost reserve</span>{quantity(c.executor.cost_reserve)}</div>}
             <div className="flex justify-between gap-3"><span className="text-[var(--ink-2)]">Tx</span>
-              {isPlaceholder(tx) ? <span className="text-amber-200">{short(tx)} (placeholder)</span> : (
+              {explorer ? (
                 <a href={`${explorer}/tx/${tx}`} target="_blank" rel="noreferrer" data-testid="drawer-tx-link" className="inline-flex items-center gap-1 text-[var(--ignite)] hover:underline">{short(tx)} <ExternalLink size={12} /></a>
-              )}
+              ) : short(tx)}
             </div>
             <p className="pt-2 text-[var(--ink-2)] font-sans text-sm">{c.executor?.summary}</p>
           </div>
-        ) : <p className="text-sm text-[var(--ink-2)]">Not submitted — the plan stopped at Risk.</p>}
+        ) : <p className="text-sm text-[var(--ink-2)]">{c.status === "rejected" ? "Risk rejected the plan before submission." : "Transaction receipt unavailable."}</p>}
       </Block>
-      <Block title="06 · What changed in the ledger" testid="drawer-ledger-delta"><DeltaTable split={c.split} testid="drawer-delta" />{c.rebate_pool && <p className="font-mono text-xs text-[var(--ink-2)] mt-3" title={c.rebate_pool}>Uniswap v4 rebate pool · {short(c.rebate_pool)}</p>}</Block>
-      <Block title="07 · Timeline">
+      <Block title="07 · What changed in the ledger" testid="drawer-ledger-delta"><DeltaTable split={c.split} testid="drawer-delta" />{c.rebate_pool && <p className="font-mono text-xs text-[var(--ink-2)] mt-3" title={c.rebate_pool}>Uniswap v4 rebate pool · {short(c.rebate_pool)}</p>}</Block>
+      <Block title="08 · Timeline">
         <ol className="space-y-2">{(c.timeline || []).map((e, i) => (
           <li key={i} className="grid grid-cols-[64px_70px_1fr] gap-2 text-xs"><span className="font-mono text-[var(--ink-2)]">{clock(e.ts)}</span><span className="font-mono uppercase" style={{ color: AGENT_COLOR[e.agent] }}>{e.agent}</span><span>{e.message}</span></li>
         ))}</ol>
@@ -126,7 +245,7 @@ const Body = ({ c, explorer, onReplay }) => {
   );
 };
 
-export const CaptureDrawer = ({ id, capture, onClose, onReplay, explorer }) => {
+export const CaptureDrawer = ({ id, capture, onClose, onReplay, onCloseAutoFocus, explorer }) => {
   const [loaded, setC] = useState(null);
   const c = capture ?? loaded;
   useEffect(() => {
@@ -138,7 +257,7 @@ export const CaptureDrawer = ({ id, capture, onClose, onReplay, explorer }) => {
   }, [id, capture]);
   return (
     <Sheet open={!!id} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent side="right" data-lenis-prevent className="w-full sm:max-w-xl bg-[var(--bg)] border-l border-[var(--line)] overflow-y-auto p-6 md:p-8" data-testid="capture-drawer">
+      <SheetContent side="right" onCloseAutoFocus={onCloseAutoFocus} data-lenis-prevent className="w-full sm:max-w-xl bg-[var(--bg)] border-l border-[var(--line)] overflow-y-auto p-6 md:p-8" data-testid="capture-drawer">
         <div className="flex items-center gap-2 flex-wrap pr-8">
           <SheetTitle className="font-mono text-sm font-normal" title={id}>{captureLabel(id)}</SheetTitle>
           {c && <SourceBadge source={c.source} testid="drawer-source-badge" />}

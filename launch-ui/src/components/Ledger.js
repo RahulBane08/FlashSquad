@@ -48,7 +48,7 @@ const Inspect = ({ captures, onOpen }) => {
   );
 };
 
-export const Ledger = ({ ledger, captures, onOpen }) => (
+export const Ledger = ({ ledger, captures, onOpen, rebatePools }) => (
   <section id="ledger" className="max-w-[1440px] mx-auto px-5 md:px-10 py-24 md:py-36" data-testid="ledger-section">
     <SectionHead index="04" kicker="Ledger" title={<>Who got<br />paid</>}>
       Earnings from indexed settlements and verified wallet balances. Each token is tracked separately.
@@ -64,7 +64,14 @@ export const Ledger = ({ ledger, captures, onOpen }) => (
               <div className="label text-[var(--lp)]">Uniswap v4 LP rebates</div>
               <div className="text-sm text-[var(--ink-2)] mt-1 mb-8">{ledger.lp?.label}{ledger.lp?.address && ` · ${short(ledger.lp.address)}`}</div>
               <Tokens map={ledger.lp?.rebates} big />
-              <div className="font-mono text-xs text-[var(--ink-2)] mt-6">{ledger.captures_settled} settled captures{ledger.lp?.pool_count ? ` · ${ledger.lp.pool_count} rebate pools` : ""}</div>
+              <div className="font-mono text-xs text-[var(--ink-2)] mt-6">
+                {ledger.captures_settled == null ? "Settlement count unavailable." : `${ledger.captures_settled} settled captures`}
+                {rebatePools?.length ? (
+                  <ul className="mt-2 space-y-1">{rebatePools.map((pool) => <li key={pool.id}>{pool.label}</li>)}</ul>
+                ) : (
+                  <p className="mt-2">Rebate pool labels unavailable.</p>
+                )}
+              </div>
             </div>
           </Card>
           <Inspect captures={captures} onOpen={onOpen} />
