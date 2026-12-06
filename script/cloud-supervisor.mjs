@@ -5,6 +5,7 @@
 // Nothing sends a transaction unless FLASHSQUAD_CLOUD_SUBMIT=1: without it the workers only watch, the demo cycle and the
 // Steward's --send are off. Set it only after the Mac workers are stopped (exactly one of each worker).
 // SIGTERM / SIGINT: forwards SIGINT to every child, waits up to 25 s, then SIGTERM. Never SIGKILL.
+// runSupervisor() is the loop without the process wiring, so test/supervisor-isolation.test.mjs can prove the isolation.
 // Usage: node script/cloud-supervisor.mjs
 import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -46,7 +47,7 @@ export function nextDelay(previous, ranMs) {
   return Math.min(300_000, Math.max(5_000, previous * 2));
 }
 
-function supervise(spec, state) {
+function supervise(spec, state, { log, root, execPath, onLine, delayFn }) {
   let delay = 0;
   let child = null;
   let timer = null;
@@ -54,14 +55,14 @@ function supervise(spec, state) {
     timer = null;
     if (state.stopping) return;
     const startedAt = Date.now();
-    child = spawn(process.execPath, spec.args, { cwd: root, env: { ...process.env, ...spec.env }, stdio: ["ignore", "pipe", "pipe"] });
+    child = spawn(execPath, spec.args, { cwd: root, env: { ...process.env, ...spec.env }, stdio: ["ignore", "pipe", "pipe"] });
     log({ event: "START", child: spec.name, pid: child.pid });
     for (const stream of [child.stdout, child.stderr]) {
       let rest = "";
       stream.on("data", (chunk) => {
         const lines = (rest + chunk).split("\n");
         rest = lines.pop();
-        for (const line of lines) if (line) console.log(`[${spec.name}] ${redact(line).slice(0, 2000)}`);
+        for (const line of lines) if (line) onLine(spec.name, redact(line).slice(0, 2000));
       });
     }
     child.on("exit", (code, signal) => {
@@ -69,7 +70,7 @@ function supervise(spec, state) {
       const ranMs = Date.now() - startedAt;
       if (state.stopping) return state.exited();
       // A periodic child (the Steward) waits its interval after a normal run; a crash backs off like the others.
-      delay = spec.every && code === 0 ? spec.every : nextDelay(delay, ranMs);
+      delay = spec.every && code === 0 ? spec.every : delayFn(delay, ranMs);
       log({ event: "EXIT", child: spec.name, code, signal, restartInMs: delay });
       timer = setTimeout(start, delay);
     });
@@ -79,6 +80,29 @@ function supervise(spec, state) {
     running: () => child !== null,
     stop(signal) { clearTimeout(timer); child?.kill(signal); },
   };
+}
+
+// Starts every spec as its own supervised child. shutdown(signal) resolves once all children have exited.
+export function runSupervisor(specs, { log: logEvent = log, root: cwd = root, shutdownGraceMs = 25_000, execPath = process.execPath,
+  onLine = (name, line) => console.log(`[${name}] ${line}`), delayFn = nextDelay } = {}) {
+  const state = { stopping: false, exited: () => {} };
+  const opts = { log: logEvent, root: cwd, execPath, onLine, delayFn };
+  const running = specs.map((spec) => supervise(spec, state, opts));
+  let stopped = null;
+  const shutdown = (signal) => {
+    if (stopped) return stopped;
+    state.stopping = true;
+    logEvent({ event: "STOPPING", signal });
+    stopped = new Promise((resolve) => {
+      const done = () => { if (running.every((item) => !item.running())) resolve(); };
+      state.exited = done;
+      for (const item of running) item.stop("SIGINT");
+      setTimeout(() => { for (const item of running) item.stop("SIGTERM"); }, shutdownGraceMs).unref();
+      done();
+    });
+    return stopped;
+  };
+  return { shutdown, running: () => running.filter((item) => item.running()).length };
 }
 
 // Hosts without secret files (Railway) pass the key file as base64 in FLASHSQUAD_CLOUD_KEYS_B64; it is written to an
@@ -106,17 +130,12 @@ function main() {
   if (!existsSync(`${dir}/aave-repeg-state.json`) && existsSync(seed)) copyFileSync(seed, `${dir}/aave-repeg-state.json`);
   log({ event: "BOOT", submit, stewardEveryMin: stewardEveryMs / 60_000 });
 
-  const state = { stopping: false, exited: () => {} };
-  const running = children().map((spec) => supervise(spec, state));
+  const supervisor = runSupervisor(children());
+  let stopping = false;
   const shutdown = (signal) => {
-    if (state.stopping) return;
-    state.stopping = true;
-    log({ event: "STOPPING", signal });
-    const done = () => { if (running.every((item) => !item.running())) { log({ event: "STOPPED" }); process.exit(0); } };
-    state.exited = done;
-    for (const item of running) item.stop("SIGINT");
-    setTimeout(() => { for (const item of running) item.stop("SIGTERM"); }, 25_000).unref();
-    done();
+    if (stopping) return;
+    stopping = true;
+    supervisor.shutdown(signal).then(() => { log({ event: "STOPPED" }); process.exit(0); });
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
