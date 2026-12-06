@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { ContractFunctionRevertedError } from "viem";
-import { createTrackRecorder, verifyAgentIdentity } from "../script/ens-directory.mjs";
+import { ContractFunctionRevertedError, encodeAbiParameters, encodeEventTopics, parseAbi } from "viem";
+import { backfillWinner, createTrackRecorder, verifyAgentIdentity } from "../script/ens-directory.mjs";
 
 async function useLock(t) {
   const folder = await mkdtemp(join(tmpdir(), "flashsquad-ens-"));
@@ -189,4 +189,29 @@ test("track writers retry nonce errors once and report other errors immediately"
     assert.equal(attempts, attemptsExpected, message);
     await assert.rejects(stat(lock), { code: "ENOENT" });
   }
+});
+
+test("a hand-recorded settlement takes its winner from SniperPaid, or must be told", () => {
+  const abi = parseAbi([
+    "event PlanSettled(bytes32 indexed strategyId,uint64 version,address indexed borrower,uint256 principal,uint256 debt,uint256 donation,uint256 netSurplus,uint256 costReserve,uint256 eachAgent,uint256 treasuryPayout)",
+    "event SniperPaid(bytes32 indexed strategyId,address indexed sniper,uint256 amount)",
+  ]);
+  const executor = "0x53cd1e3cf7c3bb613a7a31eba84f602de596c2d2";
+  const strategyId = `0x${"85".repeat(32)}`;
+  const settled = { address: executor, topics: encodeEventTopics({ abi, eventName: "PlanSettled",
+    args: { strategyId, borrower: "0x80f78D0582769f2053DeFE1700962305E0Bea028" } }),
+    data: encodeAbiParameters(Array(8).fill({ type: "uint256" }), [1n, 2n, 3n, 4n, 5n, 6n, 7n, 8n]) };
+  const paid = (address) => ({ address, topics: encodeEventTopics({ abi, eventName: "SniperPaid",
+    args: { strategyId, sniper: "0xB3Ab83A4CA29625125Fb6f30c776eA4730E5Ae7a" } }), data: encodeAbiParameters([{ type: "uint256" }], [7n]) });
+  const sniperWin = { logs: [settled, paid(executor)] };
+  assert.equal(backfillWinner({ receipt: sniperWin }), "sniper");
+  assert.equal(backfillWinner({ receipt: sniperWin, winner: "sniper" }), "sniper");
+  assert.throws(() => backfillWinner({ receipt: sniperWin, winner: "baseline" }), /the winner is sniper/);
+  // A SniperPaid from another contract is not this executor paying the Sniper.
+  const baseline = { logs: [settled, paid("0x0000000000000000000000000000000000000bad")] };
+  assert.throws(() => backfillWinner({ receipt: baseline }), /pass --winner=scout or --winner=baseline/);
+  assert.throws(() => backfillWinner({ receipt: baseline, winner: "sniper" }), /pass --winner/);
+  assert.equal(backfillWinner({ receipt: baseline, winner: "baseline" }), "baseline");
+  assert.equal(backfillWinner({ receipt: baseline, winner: "scout" }), "scout");
+  assert.throws(() => backfillWinner({ receipt: { logs: [] } }), /No PlanSettled/);
 });

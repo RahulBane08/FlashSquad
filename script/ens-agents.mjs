@@ -9,7 +9,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
 import { normalize, packetToBytes } from "viem/ens";
-import { agentRoles as roles, createTrackRecorder, recordSettlement, resolveAgentDirectory, traceSettlement } from "./ens-directory.mjs";
+import { agentRoles as roles, backfillWinner, createTrackRecorder, recordSettlement, resolveAgentDirectory, traceSettlement } from "./ens-directory.mjs";
 
 const registrar = "0xf633e7fc17e2bbe0d0965d18ec1821dcb754a3d3";
 const resolverFactory = "0xda70306c98e97ece36f997a21368e53298572991";
@@ -162,7 +162,8 @@ if (hashAt !== -1) {
     const wallet = createWalletClient({ account, chain: sepolia, transport: http(rpc, { timeout: 20_000 }) });
     const receipt = await base.getTransactionReceipt({ hash: settlement });
     assert.equal(receipt.status, "success", "The transaction is not a successful settlement");
-    const record = createTrackRecorder(() => recordSettlement({ ensClient: client, client: base, wallet, namespace, receipt }),
+    const winner = backfillWinner({ receipt, winner: process.argv.find((a) => a.startsWith("--winner="))?.split("=")[1] });
+    const record = createTrackRecorder(() => recordSettlement({ ensClient: client, client: base, wallet, namespace, receipt, winner }),
       (result) => result);
     const result = await record(settlement);
     if (result.status === "ENS_TRACK_RECORD_FAILED") throw new Error(result.error);

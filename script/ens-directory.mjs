@@ -70,6 +70,20 @@ const creditedRole = (winner) => (winner === "sniper" ? "sniper" : "scout");
 
 // Adds one settlement to each paid agent's ENS track record. The winner or marker on Scout's name identifies the
 // settlement even after the latest hash changes. A Sniper win is credited only if sniper.<namespace> resolves.
+// The winner to record when a settlement is recorded by hand. The executor's SniperPaid event proves a Sniper win; any
+// other settlement needs the caller to say which route won. Recording without a winner loses it for good: the
+// settlement is then marked as recorded and cannot be recorded again.
+export function backfillWinner({ receipt, winner }) {
+  const [settled] = parseEventLogs({ abi: settledAbi, eventName: "PlanSettled", logs: receipt.logs });
+  if (!settled) throw new Error("No PlanSettled event in the settlement receipt");
+  if (sniperPaidIn(receipt, settled.address).length > 0) {
+    if (winner !== undefined && winner !== "sniper") throw new Error("The executor paid the Sniper in this settlement: the winner is sniper");
+    return "sniper";
+  }
+  if (winner !== "scout" && winner !== "baseline") throw new Error("This settlement paid no Sniper: pass --winner=scout or --winner=baseline");
+  return winner;
+}
+
 export async function recordSettlement({ ensClient, wallet, namespace, receipt, client, winner }) {
   const [settled] = parseEventLogs({ abi: settledAbi, eventName: "PlanSettled", logs: receipt.logs });
   if (!settled) throw new Error("No PlanSettled event in the settlement receipt");
