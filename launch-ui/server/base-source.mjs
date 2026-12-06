@@ -55,10 +55,10 @@ const strategies = {
   "0x22155c634b15d1d99cd3bbf889800c9e1812f097039b60d825ecbe69f8119792": "Aave v3",
 };
 export const agentList = [
-  { id: "scout", name: "Scout", ens: "scout.flashsquad.eth", model: "AI agent · Llama 3.3", role: "Ranks liquidatable positions and suggests which routes to simulate." },
-  { id: "sniper", name: "Sniper", ens: "sniper.flashsquad.eth", model: "AI agent · Llama 3.3", role: "Sizes an extra arbitrage leg; the desk keeps it only if the simulation beats liquidation alone." },
-  { id: "risk", name: "Risk", ens: "risk.flashsquad.eth", model: "Deterministic agent", role: "Re-simulates the selected plan and signs it only if it clears the minimum surplus. No model." },
-  { id: "executor", name: "Executor", ens: "exec.flashsquad.eth", model: "Deterministic agent", role: "Submits the signed plan through the governed account and confirms the transaction." },
+  { id: "scout", name: "Scout", ens: "scout.flashsquad.eth", model: "AI agent · Llama 3.3", role: "Ranks risky loans and picks routes to test." },
+  { id: "sniper", name: "Sniper", ens: "sniper.flashsquad.eth", model: "AI agent · Llama 3.3", role: "Sizes an arbitrage leg, kept only if it wins." },
+  { id: "risk", name: "Risk", ens: "risk.flashsquad.eth", model: "Deterministic agent", role: "Re-checks the plan and signs it." },
+  { id: "executor", name: "Executor", ens: "exec.flashsquad.eth", model: "Deterministic agent", role: "Submits the signed plan on chain." },
 ];
 const tokenAliases = {
   "0x4ad57a5253b95c38a3f1f37d1224f6faa3bfc58f": "mUSDC",

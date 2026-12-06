@@ -11,7 +11,7 @@ export const Notable = ({ notable, captureIds, onOpen, explorer = "https://sepol
     <section id="notable" className="relative py-24 md:py-36 border-t border-[var(--line)]" data-testid="notable-section">
       <div className="max-w-[1440px] mx-auto px-5 md:px-10">
         <SectionHead index="★" kicker="Notable settlements" title={<>Worth<br />a look</>}>
-          Pinned automatically from the full on-chain history: up to four recent liquidations on the real Aave market, the latest Morpho win of each route, and the latest approved and cancelled on-chain holds of changes proposed by the Steward, our AI strategy agent.
+          Auto-pinned from every settlement: real Aave liquidations, the latest win of each route, and AI strategy changes a human approved or cancelled.
         </SectionHead>
         <div className="border-t border-[var(--line)]">
           {!notable?.length && <p className="text-sm text-[var(--ink-2)] py-10" data-testid="notable-empty">No notable activity yet.</p>}

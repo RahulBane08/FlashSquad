@@ -56,10 +56,8 @@ export const Hero = ({ desk, replay, sourceStatus }) => {
           transition={{ delay: 0.9, duration: 0.9 }}
           className="mt-8 max-w-xl text-base md:text-lg text-[var(--ink-2)] leading-relaxed"
         >
-          FlashSquad is a liquidation desk run by five agents. The Scout and Sniper AI agents rank positions and size an arbitrage
-          leg, and the desk keeps the best simulated route. Risk re-simulates and signs it, Executor settles it in one atomic
-          transaction, and the surplus is split between Uniswap v4 LPs, the agents and the treasury. The Steward, an AI strategy
-          agent, proposes strategy changes that the chain either refuses or holds for a human.
+          Five agents liquidate risky loans in one atomic transaction and share the profit with Uniswap v4 LPs. AI agents
+          propose, simulations decide, and a human approves strategy changes.
         </motion.p>
         <div className="mt-14 md:mt-20">
           {sourceStatus}

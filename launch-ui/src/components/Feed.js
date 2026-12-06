@@ -8,7 +8,7 @@ const FILTERS = ["all", "scout", "sniper", "risk", "executor", "steward", "split
 
 // The Steward governs the strategy rather than settling liquidations, so it has no payout or ENS name.
 const STEWARD = { id: "steward", name: "Steward", ens: "no payout", model: "AI agent · gpt-oss-120b",
-  role: "Proposes strategy changes. The chain refuses payout-split changes, and holds pool and strategy changes until a human approves or cancels them." };
+  role: "Proposes strategy changes; the chain refuses or holds them for a human." };
 
 const Roster = ({ agents }) => (
   <div className="space-y-px bg-[var(--line)] border border-[var(--line)]" data-testid="agent-roster">
