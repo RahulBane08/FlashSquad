@@ -33,14 +33,14 @@ export const Hero = ({ desk, replay, sourceStatus }) => {
       <div className="absolute inset-0 grid-bg opacity-[0.35] [mask-image:radial-gradient(ellipse_at_30%_20%,black,transparent_70%)]" />
       <div
         className="absolute right-0 top-0 h-[78vh] md:h-[92vh] w-full md:w-[46vw] overflow-hidden opacity-40 md:opacity-100"
-        style={{ clipPath: "polygon(22% 0, 100% 0, 100% 100%, 0 100%)" }}
+        style={{ clipPath: "polygon(2% 0, 100% 0, 100% 100%, 0 100%)" }}
       >
         <motion.img
           src="/img/settlement-flow.jpg"
           alt="Borrower health falls through the liquidation threshold; the settlement splits to LPs, agents and the treasury"
-          style={{ y: imgY, objectFit: "contain", objectPosition: "center 14%", padding: "0 2.5rem 0 4rem",
-            WebkitMaskImage: "radial-gradient(ellipse 60% 30% at 62% 32%, black 60%, transparent 100%)",
-            maskImage: "radial-gradient(ellipse 60% 30% at 62% 32%, black 60%, transparent 100%)" }}
+          style={{ y: imgY, objectFit: "contain", objectPosition: "right 12%", padding: "0 0.5rem 0 1rem",
+            WebkitMaskImage: "radial-gradient(ellipse 62% 34% at 60% 32%, black 62%, transparent 100%)",
+            maskImage: "radial-gradient(ellipse 62% 34% at 60% 32%, black 62%, transparent 100%)" }}
           className="w-full h-full"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-[#07080b] via-transparent to-transparent" />
