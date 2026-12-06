@@ -1,5 +1,6 @@
 import { formatUnits } from "viem";
 import { agentList, displayToken, executor } from "./base-source.mjs";
+import { notableSettlements } from "./notable.mjs";
 import { preferenceView } from "./payment-preference.mjs";
 
 const chain = "Base Sepolia";
@@ -168,7 +169,7 @@ export function buildDeskSnapshot(records, balances, telemetry, checkpoint, pref
   return {
     config: { chain, explorer: "https://sepolia.basescan.org", contract: { address: executor }, agents, protocol: "ParticleCS", rebate_pool_count: poolCount, rebate_pools: [...pools.values()] },
     desk: { mode: "live", latest_capture: captures[0] ?? null, last_scan: telemetry.last_scan },
-    captures, activity,
+    captures, activity, notable: notableSettlements(ordered, holds),
     ledger: {
       lp: { label: "Active liquidity in the configured rebate pools", rebates: totalsFor("lp"), pool_count: poolCount },
       agents: agents.map((agent) => ({ ...agent, earnings: totalsFor(agent.id),

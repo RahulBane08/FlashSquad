@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { get } from "./api";
 
-const EMPTY = { config: null, desk: null, captures: [], activity: [], ledger: null, sources: null };
+const EMPTY = { config: null, desk: null, captures: [], notable: [], activity: [], ledger: null, sources: null };
 
 export const useDeskData = () => {
   const [data, setData] = useState(EMPTY);

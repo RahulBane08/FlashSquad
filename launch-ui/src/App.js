@@ -7,12 +7,13 @@ import { Hero } from "./components/Hero";
 import { Marquee } from "./components/Marquee";
 import { Feed } from "./components/Feed";
 import { Captures } from "./components/Captures";
+import { Notable } from "./components/Notable";
 import { Ledger } from "./components/Ledger";
 import { Footer } from "./components/Footer";
 import { CaptureDrawer } from "./components/CaptureDrawer";
 
 function App() {
-  const { config, desk, captures, activity, ledger, sources, disconnected } = useDeskData();
+  const { config, desk, captures, activity, ledger, sources, disconnected, notable } = useDeskData();
   const [openId, setOpenId] = useState(null);
   const [replay, setReplay] = useState(null);
   const pendingReplay = useRef(null);
@@ -60,6 +61,7 @@ function App() {
         <Hero desk={desk} replay={replay} sourceStatus={sourceStatus} />
         <Marquee />
         <Feed activity={activity} agents={config?.agents} onOpen={setOpenId} />
+        <Notable notable={notable} captureIds={new Set(captures.map((capture) => capture.id))} onOpen={setOpenId} explorer={config?.explorer} />
         <Captures captures={captures} onOpen={setOpenId} />
         <Ledger ledger={ledger} captures={captures} onOpen={setOpenId} rebatePools={rebatePools} />
       </main>

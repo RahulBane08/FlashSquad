@@ -12,3 +12,7 @@
   flex-wrap: wrap;
 }
 .desk-source-status a { margin-left: auto; color: var(--ignite); text-decoration: underline; }
+
+/* Notable settlements: one column on phones, five on wider screens (plain CSS: the Tailwind build is precompiled). */
+.notable-row { display: grid; grid-template-columns: 1fr; gap: 0.25rem 1rem; align-items: center; }
+@media (min-width: 768px) { .notable-row { grid-template-columns: 150px 1fr 140px 170px 120px; } }

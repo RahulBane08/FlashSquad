@@ -385,3 +385,13 @@ test("states the worker's route order in the selection reason", async (t) => {
     assert.match(view.selection_reason, phrase);
   }
 });
+
+test("the snapshot pins an Aave settlement that has left the 40 recent captures", () => {
+  const aave = { ...capture(rawLog(first)), protocol: "Aave v3", swaps: 2 };
+  const morpho = Array.from({ length: 45 }, (_, i) => capture(rawLog(first + 1n + BigInt(i))));
+  const view = buildDeskSnapshot([aave, ...morpho], {}, empty, {});
+  assert.equal(view.captures.length, 40);
+  assert.ok(!view.captures.some((item) => item.executor.tx_hash === aave.hash));
+  assert.equal(view.notable[0].tx_hash, aave.hash);
+  assert.equal(view.notable[0].kind, "real_market");
+});
