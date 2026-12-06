@@ -15,6 +15,7 @@ import { cappedTransport } from "./fee-cap.mjs";
 import { assertOutboxClear } from "./governed-config-demo.mjs";
 import { signModularAction } from "./modular-governance.mjs";
 import { modularAbi } from "./modular-scout.mjs";
+import { fileHold, heldOnchainEntry, onchainHoldEnabled } from "./steward-hold.mjs";
 import { poolGapBps } from "./morpho-edge.mjs";
 import { createWorkersAi } from "./scout-route-policy.mjs";
 import {
@@ -145,13 +146,27 @@ const finish = (fields) => {
   if (send) appendFileSync(historyFile, `${JSON.stringify(report)}\n`, { mode: 0o600 });
   console.log(JSON.stringify({ observation, ...report }));
 };
+const windowHeld = proposal.functionName === null ? null : send ? sentTooRecently(history, { now: Date.now(), windowMs }) : null;
 const held = proposal.functionName === null ? null
-  : send && sentTooRecently(history, { now: Date.now(), windowMs }) ? sentTooRecently(history, { now: Date.now(), windowMs })
-    : isNoOp(proposal, { policy, approvals }) ? null : needsOperator(proposal, { approved });
+  : windowHeld ?? (isNoOp(proposal, { policy, approvals }) ? null : needsOperator(proposal, { approved }));
+// FLASHSQUAD_STEWARD_ONCHAIN_HOLD=1 with --send: a change held for the operator is filed on the governed account as a
+// pending time-lock request (Steward key, request only) instead of waiting in this log. Only the recovery key can
+// approve or cancel it (script/steward-hold-review.mjs). The change window still holds locally, as before.
+const fileOnchain = Boolean(held) && !windowHeld && send && onchainHoldEnabled(process.env);
 if (proposal.functionName === null) finish({ outcome: "NONE" });
-else if (held) finish({ outcome: "HELD_LOCALLY", error: held });
+else if (held && !fileOnchain) finish({ outcome: "HELD_LOCALLY", error: held });
 else if (isNoOp(proposal, { policy, approvals })) finish({ outcome: "NONE", note: "The proposal matches the current config" });
-else {
+else if (fileOnchain) {
+  const data = encodeProposal(proposal, executorAbi);
+  const outbox = process.env.FLASHSQUAD_TX_OUTBOX;
+  assert.ok(outbox, "Set FLASHSQUAD_TX_OUTBOX to the workers' outbox before --send");
+  await assertOutboxClear(outbox);
+  assert.equal((await read("strategy", [strategyId])).version, policy.version, "The policy changed while the Steward was deciding; run it again");
+  const { txId, hash } = await fileHold({ client, steward, governed, executor, data, operation: proposal.functionName,
+    onBroadcast: (hash) => appendFileSync(historyFile, `${JSON.stringify({ ts: new Date().toISOString(), action: report.action, change, outcome: "SENT", hash })}\n`, { mode: 0o600 }) });
+  finish({ ...heldOnchainEntry({ txId, requestTx: hash }), error: held.replace(/rerun with --operator-approved=.*$/, "approve or cancel it with script/steward-hold-review.mjs"),
+    explorer: `https://sepolia.basescan.org/tx/${hash}` });
+} else {
   // Act: the Steward signs, the relay submits whatever it signed.
   const data = encodeProposal(proposal, executorAbi);
   const envelope = await signModularAction({ context: { client, executor, account: governed }, chain: baseSepolia, wallet: steward,
