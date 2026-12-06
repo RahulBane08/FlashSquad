@@ -1,5 +1,6 @@
 import { formatUnits } from "viem";
 import { agentList, displayToken, executor } from "./base-source.mjs";
+import { preferenceView } from "./payment-preference.mjs";
 
 const chain = "Base Sepolia";
 const format = (value, token) => formatUnits(BigInt(value), token.decimals);
@@ -106,7 +107,7 @@ function captureView(record, workerCapture) {
   return view;
 }
 
-export function buildDeskSnapshot(records, balances, telemetry, checkpoint) {
+export function buildDeskSnapshot(records, balances, telemetry, checkpoint, preferences = {}) {
   const ordered = [...records].sort((a, b) => Number(b.block) - Number(a.block) || (b.transactionIndex ?? 0) - (a.transactionIndex ?? 0) || (b.logIndex ?? 0) - (a.logIndex ?? 0));
   const captures = ordered.slice(0, recentLimit)
     .map((record) => captureView(record, telemetry.captures?.[record.hash.toLowerCase()]?.capture));
@@ -158,7 +159,7 @@ export function buildDeskSnapshot(records, balances, telemetry, checkpoint) {
   }));
   const activity = [...captures.flatMap((capture) => capture.timeline), ...workerActivity]
     .sort((a, b) => b.ts.localeCompare(a.ts)).slice(0, 60);
-  const agents = agentList.map((agent) => ({ ...agent, address: balances[agent.id]?.address }));
+  const agents = agentList.map((agent) => ({ ...agent, address: balances[agent.id]?.address, payment_preference: preferenceView(preferences[agent.id]) }));
   return {
     config: { chain, explorer: "https://sepolia.basescan.org", contract: { address: executor }, agents, protocol: "ParticleCS", rebate_pool_count: poolCount, rebate_pools: [...pools.values()] },
     desk: { mode: "live", latest_capture: captures[0] ?? null, last_scan: telemetry.last_scan },

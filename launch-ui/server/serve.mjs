@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createBaseSource, createEnsReader, executor, firstBlock } from "./base-source.mjs";
+import { agentList, createBaseSource, createEnsReader, executor, firstBlock } from "./base-source.mjs";
+import { createPreferenceReader } from "./payment-preference.mjs";
 import { createDeskCache } from "./index-cache.mjs";
 import { readTelemetry } from "./telemetry.mjs";
 
@@ -14,6 +15,7 @@ const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const index = createDeskCache({
   source: createBaseSource(process.env.FLASHSQUAD_UI_RPC ?? "https://base-sepolia-rpc.publicnode.com"),
   firstBlock: startBlock, ensReader: createEnsReader(process.env.FLASHSQUAD_UI_ENS_RPC),
+  preferenceReader: createPreferenceReader(process.env.FLASHSQUAD_UI_ENS_RPC), agentNames: Object.fromEntries(agentList.map((agent) => [agent.id, agent.ens])),
   indexId: `v3:84532:${executor}:${startBlock}`,
   statePath: process.env.FLASHSQUAD_UI_INDEX ?? fileURLToPath(new URL("../state/base-sepolia-v3.json", import.meta.url)),
   telemetryReader: () => readTelemetry(process.env.FLASHSQUAD_UI_TELEMETRY),

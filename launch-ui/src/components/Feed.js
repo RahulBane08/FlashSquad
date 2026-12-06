@@ -15,6 +15,19 @@ const Roster = ({ agents }) => (
           <span className="font-mono text-xs text-[var(--ink-2)] truncate">{a.ens}</span>
         </div>
         <p className="mt-1.5 text-[13px] text-[var(--ink-2)]">{a.role}</p>
+        {a.payment_preference && (
+          <p className="mt-1.5 text-[13px] text-[var(--ink-2)]" data-testid={`agent-paid-in-${a.id}`}>
+            Paid in ·{" "}
+            {a.payment_preference.map((group, g) => (
+              <span key={group.chain}>
+                {g > 0 && "; "}
+                {group.tokens.map((t, i) => (
+                  <span key={i}>{i > 0 && ", "}<span className={t.address ? "font-mono" : undefined}>{t.text}</span></span>
+                ))}{" "}on {group.chain}
+              </span>
+            ))}
+          </p>
+        )}
       </div>
     ))}
   </div>

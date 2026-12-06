@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
-import { createBaseSource, createEnsReader, executor, firstBlock } from "./base-source.mjs";
+import { agentList, createBaseSource, createEnsReader, executor, firstBlock } from "./base-source.mjs";
+import { createPreferenceReader } from "./payment-preference.mjs";
 import { createDeskCache } from "./index-cache.mjs";
 import { createServerlessDesk } from "./serverless-desk.mjs";
 import { fetchTelemetry } from "./telemetry.mjs";
@@ -12,6 +13,7 @@ export const desk = createServerlessDesk({
   cache: createDeskCache({
     source: createBaseSource(process.env.FLASHSQUAD_UI_RPC ?? "https://base-sepolia-rpc.publicnode.com"),
     firstBlock: startBlock, ensReader: createEnsReader(process.env.FLASHSQUAD_UI_ENS_RPC),
+  preferenceReader: createPreferenceReader(process.env.FLASHSQUAD_UI_ENS_RPC), agentNames: Object.fromEntries(agentList.map((agent) => [agent.id, agent.ens])),
     indexId: `v3:84532:${executor}:${startBlock}`,
     seedPath: fileURLToPath(new URL("../state/base-sepolia-v3.json", import.meta.url)),
     statePath: "/tmp/flashsquad-desk/base-sepolia-v3.json",

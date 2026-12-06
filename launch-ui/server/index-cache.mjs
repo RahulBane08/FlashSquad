@@ -12,8 +12,10 @@ const key = (log) => `84532-${log.transactionHash}-${log.logIndex}`;
 // chunkBudget: block ranges scanned per refresh. A long-running server refreshes every 15 s and keeps the default; a
 // serverless instance may start hours behind its bundled index, so it scans more per refresh to catch up.
 export function createDeskCache({ source, firstBlock, statePath, seedPath, indexId, telemetryReader, now = Date.now, report = console.warn,
-  chunkBudget = defaultChunkBudget, ensReader = null, ensBudget = 4, ensRetryMs = 60_000 }) {
+  chunkBudget = defaultChunkBudget, ensReader = null, ensBudget = 4, ensRetryMs = 60_000, preferenceReader = null, agentNames = {}, preferenceRefreshMs = 600_000 }) {
   const ensChecked = new Map();
+  const preferenceChecked = new Map();
+  let preferences = {};
   let records = new Map();
   let cursor = firstBlock;
   let anchor = null;
@@ -45,6 +47,7 @@ export function createDeskCache({ source, firstBlock, statePath, seedPath, index
       balances = saved.balances ?? {};
       lastBalancesUpdate = saved.balancesUpdatedAt ?? null;
       balanceTokens = saved.balanceTokens ?? "";
+      preferences = saved.preferences ?? {};
     } catch (error) {
       if (error.code !== "ENOENT") report("The saved index was unavailable. Rebuilding from Base Sepolia.");
     }
@@ -56,7 +59,7 @@ export function createDeskCache({ source, firstBlock, statePath, seedPath, index
       await mkdir(dirname(statePath), { recursive: true });
       const temporaryPath = join(dirname(statePath), `.${basename(statePath)}.${process.pid}.tmp`);
       await writeFile(temporaryPath, JSON.stringify({
-        index: indexId, cursor: String(cursor), anchor, updatedAt: lastChainUpdate, balances, balancesUpdatedAt: lastBalancesUpdate, balanceTokens, records: [...records.values()],
+        index: indexId, cursor: String(cursor), anchor, updatedAt: lastChainUpdate, balances, balancesUpdatedAt: lastBalancesUpdate, balanceTokens, preferences, records: [...records.values()],
       }), { mode: 0o600 });
       await rename(temporaryPath, statePath);
     } catch {
@@ -139,13 +142,28 @@ export function createDeskCache({ source, firstBlock, statePath, seedPath, index
     if (changed) await persist();
   }
 
+  // Each agent's ENSIP-31 payment preference. A read that fails or finds nothing leaves the previous value; it is retried later.
+  async function readPreferences() {
+    if (!preferenceReader) return;
+    let changed = false;
+    for (const [id, name] of Object.entries(agentNames)) {
+      if (now() - (preferenceChecked.get(id) ?? -Infinity) < (preferences[id]?.length ? preferenceRefreshMs : ensRetryMs)) continue;
+      preferenceChecked.set(id, now());
+      try {
+        const entries = await preferenceReader(name);
+        if (entries.length && JSON.stringify(entries) !== JSON.stringify(preferences[id])) { preferences = { ...preferences, [id]: entries }; changed = true; }
+      } catch { /* shown as nothing */ }
+    }
+    if (changed) await persist();
+  }
+
   const initialized = initialize();
   return {
     refresh() {
       if (!inflight) {
         inflight = initialized.then(async () => {
           const [chain, worker] = await Promise.allSettled([
-            indexSafeBlocks().then(readEns), Promise.resolve().then(telemetryReader ?? (() => emptyTelemetry)),
+            indexSafeBlocks().then(readEns).then(readPreferences), Promise.resolve().then(telemetryReader ?? (() => emptyTelemetry)),
           ]);
           lastError = chain.status === "rejected";
           telemetryError = worker.status === "rejected";
@@ -173,7 +191,7 @@ export function createDeskCache({ source, firstBlock, statePath, seedPath, index
         worker: workerTime === null ? "unavailable" : telemetryError || now() - workerTime > telemetryFreshMs ? "stale" : "current",
         worker_updated_at: telemetry.updated_at,
       };
-      return buildDeskSnapshot(records.values(), balances, telemetry, status);
+      return buildDeskSnapshot(records.values(), balances, telemetry, status, preferences);
     },
   };
 }
