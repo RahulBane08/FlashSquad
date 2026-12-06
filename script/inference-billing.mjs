@@ -89,7 +89,7 @@ async function main() {
   const { privateKeyToAccount } = await import("viem/accounts");
   const { baseSepolia } = await import("viem/chains");
   const { cappedTransport } = await import("./fee-cap.mjs");
-  const { fsyncSync, unlinkSync, writeSync } = await import("node:fs");
+  const { fsyncSync, linkSync, unlinkSync, writeSync } = await import("node:fs");
   const send = process.argv.includes("--send");
   const dir = `${homedir()}/.flashsquad`;
   const stateFile = process.env.FLASHSQUAD_INFERENCE_BILLING_STATE ?? `${dir}/inference-billing.json`;
@@ -111,17 +111,24 @@ async function main() {
   // One billing run at a time (a manual run beside the supervisor's would read the same debt and pay it twice).
   if (send) {
     const lock = `${stateFile}.lock`;
-    const take = () => { const fd = openSync(lock, "wx", 0o600); writeSync(fd, String(process.pid)); closeSync(fd); };
+    // The lock appears with its PID already inside (hard link of a written temp file), so it is never seen empty.
+    const take = () => {
+      const tmp = `${lock}.${process.pid}`;
+      writeFileSync(tmp, String(process.pid), { mode: 0o600 });
+      try { linkSync(tmp, lock); } finally { unlinkSync(tmp); }
+    };
     try { take(); } catch (error) {
       if (error.code !== "EEXIST") throw error;
       const holder = Number(readFileSync(lock, "utf8"));
       let alive = false;
       try { process.kill(holder, 0); alive = true; } catch {}
       if (alive) { log({ event: "INFERENCE_BILLING", status: "ANOTHER_RUN", pid: holder }); return; }
-      // A dead holder's lock is moved aside atomically: of two runs that both saw it, only one rename succeeds.
-      try { renameSync(lock, `${lock}.stale-${process.pid}`); } catch { log({ event: "INFERENCE_BILLING", status: "ANOTHER_RUN" }); return; }
-      unlinkSync(`${lock}.stale-${process.pid}`);
-      try { take(); } catch { log({ event: "INFERENCE_BILLING", status: "ANOTHER_RUN" }); return; }
+      // Taking over a dead holder's lock needs an exclusive claim named after that holder, kept for the whole run: of
+      // any runs that saw the same dead holder, exactly one creates the claim; the rest stop.
+      const claim = `${lock}.claim-${holder}`;
+      try { closeSync(openSync(claim, "wx", 0o600)); } catch { log({ event: "INFERENCE_BILLING", status: "ANOTHER_RUN" }); return; }
+      process.on("exit", () => { try { unlinkSync(claim); } catch {} });
+      writeFileSync(lock, String(process.pid), { mode: 0o600 });
     }
     process.on("exit", () => { try { unlinkSync(lock); } catch {} });
   }

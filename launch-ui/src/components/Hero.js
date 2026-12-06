@@ -4,11 +4,9 @@ import { DeskVisual } from "./DeskVisual";
 
 const LINES = ["Liquidations", "that pay", "liquidity providers"];
 const POINTS = [
-  "Agents hunt risky loans around the clock.",
-  "Liquidated in one atomic Uniswap v4 flash transaction.",
-  "LPs share the profit; agents earn their cut on chain.",
-  "Each liquidating agent has its own ENS name.",
-  "Scout, Sniper and Risk pay for their AI inference from their earnings.",
+  "Agents hunt and liquidate risky loans in one atomic Uniswap v4 flash transaction",
+  "LPs share the profit and agents pay for their inference from their earnings.",
+  "Each agent has its own ENS name.",
   "Liquidations and strategy changes run through Bloxchain (Particle CS).",
   "AI proposes, simulations decide, a human approves strategy changes.",
 ];

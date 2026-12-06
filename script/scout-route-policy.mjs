@@ -46,19 +46,20 @@ export function createWorkersAi(env = process.env, fetchModel = fetch, now = Dat
       );
       if (!response.ok) return null;
       const body = await response.json();
-      const content = responses
-        ? (body.result?.output ?? []).filter((item) => item?.type === "message").flatMap((item) => item.content ?? []).map((part) => part?.text ?? "").join("")
-        : body.result?.response;
-      const result = typeof content === "string" ? JSON.parse(content) : content;
-      if (body.success !== true || !result || typeof result !== "object") return null;
+      // Billed as soon as the model answers, whether or not the answer turns out usable.
       const tokens = responses ? body.result?.usage?.output_tokens : body.result?.usage?.completion_tokens;
       const input = responses ? body.result?.usage?.input_tokens : body.result?.usage?.prompt_tokens;
-      if (onUsage && agent) {
+      if (onUsage && agent && body.success === true) {
         try {
           Promise.resolve(onUsage({ agent, model: chosen, inputTokens: Number.isSafeInteger(input) && input >= 0 ? input : 0,
             outputTokens: Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : 0 })).catch(() => {});
         } catch {}
       }
+      const content = responses
+        ? (body.result?.output ?? []).filter((item) => item?.type === "message").flatMap((item) => item.content ?? []).map((part) => part?.text ?? "").join("")
+        : body.result?.response;
+      const result = typeof content === "string" ? JSON.parse(content) : content;
+      if (body.success !== true || !result || typeof result !== "object") return null;
       return { result, ...(Number.isSafeInteger(tokens) && tokens >= 0 ? { outputTokens: tokens } : {}) };
     } catch {
       return null;

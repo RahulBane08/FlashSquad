@@ -101,3 +101,12 @@ test("an async usage hook that rejects cannot crash the worker", async () => {
   assert.deepEqual(await meterAgent(ai, "risk")({ system: "S", user: {}, schema: {}, maxTokens: 9 }), { result: { routeId: "direct" }, outputTokens: 1 });
   await new Promise((resolve) => setImmediate(resolve)); // an unhandled rejection would fail the run
 });
+
+test("a call the model answered is billed even when its answer is unusable", async () => {
+  const body = { success: true, result: { response: "not json {", usage: { prompt_tokens: 30, completion_tokens: 4 } } };
+  const env = { FLASHSQUAD_SCOUT_AI: "1", CLOUDFLARE_ACCOUNT_ID: "a".repeat(32), CLOUDFLARE_API_TOKEN: "t" };
+  const seen = [];
+  const ai = createWorkersAi(env, async () => ({ ok: true, json: async () => body }), Date.now, (usage) => seen.push(usage));
+  assert.equal(await meterAgent(ai, "scout")({ system: "S", user: {}, schema: {}, maxTokens: 9 }), null);
+  assert.deepEqual(seen, [{ agent: "scout", model: llama, inputTokens: 30, outputTokens: 4 }]);
+});

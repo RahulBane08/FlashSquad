@@ -50,7 +50,7 @@ export function minimumWethOut({ usdcIn, wethUsd, usdcUsd, premiumBps = maxPremi
 
 async function main() {
   const assert = (await import("node:assert/strict")).default;
-  const { appendFileSync, existsSync, readFileSync } = await import("node:fs");
+  const { appendFileSync, existsSync, readFileSync, writeFileSync } = await import("node:fs");
   const { homedir } = await import("node:os");
   const { createPublicClient, createWalletClient, erc20Abi, getAddress, http, parseAbi } = await import("viem");
   const { privateKeyToAccount } = await import("viem/accounts");
@@ -91,7 +91,12 @@ async function main() {
   const rules = config.funding ?? [];
   const recipients = Object.fromEntries(rules.map((rule) => [rule.recipientRole, privateKeyToAccount(keys[rule.recipientRole]).address]));
   const balances = Object.fromEntries(await Promise.all(Object.entries(recipients).map(async ([role, who]) => [role, await client.getBalance({ address: who })])));
-  if (!topupsQuiet(rules, balances, ethBefore)) { console.log(JSON.stringify({ event: "REFUEL", ...report, status: "TOPUP_DUE" })); return; }
+  // A top-up near but not yet due could hold refuel back for as long as balances sit still: wait at most four runs (2 h).
+  const waitFile = `${dir}/refuel-waits.json`;
+  const waits = existsSync(waitFile) ? Number(JSON.parse(readFileSync(waitFile, "utf8")).waits) || 0 : 0;
+  const quiet = topupsQuiet(rules, balances, ethBefore);
+  if (send) writeFileSync(waitFile, JSON.stringify({ waits: quiet ? 0 : waits + 1 }));
+  if (!quiet && waits < 4) { console.log(JSON.stringify({ event: "REFUEL", ...report, status: "TOPUP_DUE" })); return; }
   const riskAddress = privateKeyToAccount(keys.risk).address;
   const riskEth = await client.getBalance({ address: riskAddress });
   const refuel = usdcIn >= minimumRefuel || wethHeld > 0n;
