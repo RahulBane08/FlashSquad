@@ -1,6 +1,7 @@
 import { basename, dirname, join } from "node:path";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { buildDeskSnapshot } from "./desk-data.mjs";
+import { emptyHolds, holdActivity } from "./steward-holds.mjs";
 
 const chunk = 1_500n;
 const defaultChunkBudget = 4;
@@ -12,10 +13,12 @@ const key = (log) => `84532-${log.transactionHash}-${log.logIndex}`;
 // chunkBudget: block ranges scanned per refresh. A long-running server refreshes every 15 s and keeps the default; a
 // serverless instance may start hours behind its bundled index, so it scans more per refresh to catch up.
 export function createDeskCache({ source, firstBlock, statePath, seedPath, indexId, telemetryReader, now = Date.now, report = console.warn,
-  chunkBudget = defaultChunkBudget, ensReader = null, ensBudget = 4, ensRetryMs = 60_000, preferenceReader = null, agentNames = {}, preferenceRefreshMs = 600_000 }) {
+  chunkBudget = defaultChunkBudget, ensReader = null, ensBudget = 4, ensRetryMs = 60_000, preferenceReader = null, agentNames = {}, preferenceRefreshMs = 600_000, holdReader = null, holdRefreshMs = 30_000 }) {
   const ensChecked = new Map();
   const preferenceChecked = new Map();
   let preferences = {};
+  let holds = emptyHolds();
+  let holdsChecked = -Infinity;
   let records = new Map();
   let cursor = firstBlock;
   let anchor = null;
@@ -48,6 +51,7 @@ export function createDeskCache({ source, firstBlock, statePath, seedPath, index
       lastBalancesUpdate = saved.balancesUpdatedAt ?? null;
       balanceTokens = saved.balanceTokens ?? "";
       preferences = saved.preferences ?? {};
+      holds = saved.holds ?? emptyHolds();
     } catch (error) {
       if (error.code !== "ENOENT") report("The saved index was unavailable. Rebuilding from Base Sepolia.");
     }
@@ -59,7 +63,7 @@ export function createDeskCache({ source, firstBlock, statePath, seedPath, index
       await mkdir(dirname(statePath), { recursive: true });
       const temporaryPath = join(dirname(statePath), `.${basename(statePath)}.${process.pid}.tmp`);
       await writeFile(temporaryPath, JSON.stringify({
-        index: indexId, cursor: String(cursor), anchor, updatedAt: lastChainUpdate, balances, balancesUpdatedAt: lastBalancesUpdate, balanceTokens, preferences, records: [...records.values()],
+        index: indexId, cursor: String(cursor), anchor, updatedAt: lastChainUpdate, balances, balancesUpdatedAt: lastBalancesUpdate, balanceTokens, preferences, holds, records: [...records.values()],
       }), { mode: 0o600 });
       await rename(temporaryPath, statePath);
     } catch {
@@ -157,13 +161,23 @@ export function createDeskCache({ source, firstBlock, statePath, seedPath, index
     if (changed) await persist();
   }
 
+  // The Steward's on-chain holds. A failed read leaves the previous rows (or none) and never fails the refresh.
+  async function readHolds() {
+    if (!holdReader || now() - holdsChecked < holdRefreshMs) return;
+    holdsChecked = now();
+    try {
+      const next = await holdReader(holds);
+      if (JSON.stringify(next) !== JSON.stringify(holds)) { holds = next; await persist(); }
+    } catch { /* shown as nothing */ }
+  }
+
   const initialized = initialize();
   return {
     refresh() {
       if (!inflight) {
         inflight = initialized.then(async () => {
           const [chain, worker] = await Promise.allSettled([
-            indexSafeBlocks().then(readEns).then(readPreferences), Promise.resolve().then(telemetryReader ?? (() => emptyTelemetry)),
+            indexSafeBlocks().then(readEns).then(readPreferences).then(readHolds), Promise.resolve().then(telemetryReader ?? (() => emptyTelemetry)),
           ]);
           lastError = chain.status === "rejected";
           telemetryError = worker.status === "rejected";
@@ -191,7 +205,7 @@ export function createDeskCache({ source, firstBlock, statePath, seedPath, index
         worker: workerTime === null ? "unavailable" : telemetryError || now() - workerTime > telemetryFreshMs ? "stale" : "current",
         worker_updated_at: telemetry.updated_at,
       };
-      return buildDeskSnapshot(records.values(), balances, telemetry, status, preferences);
+      return buildDeskSnapshot(records.values(), balances, telemetry, status, preferences, holdActivity(holds));
     },
   };
 }

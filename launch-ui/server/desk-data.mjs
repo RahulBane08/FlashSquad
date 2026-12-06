@@ -112,7 +112,7 @@ function captureView(record, workerCapture) {
   return view;
 }
 
-export function buildDeskSnapshot(records, balances, telemetry, checkpoint, preferences = {}) {
+export function buildDeskSnapshot(records, balances, telemetry, checkpoint, preferences = {}, holds = []) {
   const ordered = [...records].sort((a, b) => Number(b.block) - Number(a.block) || (b.transactionIndex ?? 0) - (a.transactionIndex ?? 0) || (b.logIndex ?? 0) - (a.logIndex ?? 0));
   const captures = ordered.slice(0, recentLimit)
     .map((record) => captureView(record, telemetry.captures?.[record.hash.toLowerCase()]?.capture));
@@ -162,7 +162,7 @@ export function buildDeskSnapshot(records, balances, telemetry, checkpoint, pref
     ...item, ...(idsByHash.has(transaction) && { capture_id: idsByHash.get(transaction) }),
     ...(item.agent === "steward" && transaction && { tx_hash: transaction }),
   }));
-  const activity = [...captures.flatMap((capture) => capture.timeline), ...workerActivity]
+  const activity = [...captures.flatMap((capture) => capture.timeline), ...workerActivity, ...holds]
     .sort((a, b) => b.ts.localeCompare(a.ts)).slice(0, 60);
   const agents = agentList.map((agent) => ({ ...agent, address: balances[agent.id]?.address, payment_preference: preferenceView(preferences[agent.id]) }));
   return {
