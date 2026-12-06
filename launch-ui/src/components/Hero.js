@@ -56,8 +56,9 @@ export const Hero = ({ desk, replay, sourceStatus }) => {
           transition={{ delay: 0.9, duration: 0.9 }}
           className="mt-8 max-w-xl text-base md:text-lg text-[var(--ink-2)] leading-relaxed"
         >
-          Five agents liquidate risky loans in one atomic transaction and share the profit with Uniswap v4 LPs. AI agents
-          propose, simulations decide, and a human approves strategy changes.
+          Five agents hunt for risky loans around the clock, liquidate them in one atomic transaction, and share the profit
+          with Uniswap v4 LPs, each agent earning its cut on chain. AI agents propose, simulations decide, and a human
+          approves strategy changes.
         </motion.p>
         <div className="mt-14 md:mt-20">
           {sourceStatus}
