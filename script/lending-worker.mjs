@@ -146,11 +146,11 @@ const sniper = sniperPolicy && createBackgroundAgent({ produce: sniperPolicy, ke
   onError: reportSniperFailure });
 // Risk explains each decision in one sentence, in the background: the settlement never waits for it.
 const riskExplainer = createLiveRiskExplainer(meterAgent(ai, "risk"));
-const explainRisk = (opportunity, facts) => {
+const explainRisk = (opportunity, facts, market) => {
   if (!riskExplainer) return;
   // Stamped with the decision time, so a slow explanation never displaces a newer decision's on the desk.
   const now = new Date();
-  riskExplainer(riskFacts(facts)).then((summary) => { if (summary) emit("risk_explained", { opportunity, summary, now }); }).catch(() => {});
+  riskExplainer(riskFacts(facts)).then((summary) => { if (summary) emit("risk_explained", { opportunity, summary, now, ...(market && { market }) }); }).catch(() => {});
 };
 const report = (value) => console.log(JSON.stringify({ chainId, ...value }, (_, item) => typeof item === "bigint" ? String(item) : item));
 let captureToken;
@@ -243,7 +243,7 @@ async function tick() {
       telemetry.emit(settled);
       // A settlement confirmed on a later tick (the usual path): Risk explains it here. The outbox keeps neither the route
       // nor the winner, so neither is claimed.
-      if (settled.kind === "approved" && settled.opportunity) explainRisk(settled.opportunity, { decision: "approved" });
+      if (settled.kind === "approved" && settled.opportunity) explainRisk(settled.opportunity, { decision: "approved" }, settled.market);
       if (settled.kind === "approved" && settled.transaction) {
         telemetry.settleCapture({ opportunity: settled.opportunity, transaction: settled.transaction });
       }

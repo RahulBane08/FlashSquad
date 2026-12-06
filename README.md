@@ -62,7 +62,7 @@ In each settlement below, the live Morpho worker chose Sniper's route, a liquida
 
 ## Agent profiles
 
-Each agent runs as its own process with its own key, ENS name and on-chain role. Scout, Sniper and Steward use an LLM on Cloudflare Workers AI, and Risk uses one to explain its decisions. If the model is unavailable, Scout and Sniper fall back to rules and keep liquidating; the Steward simply skips that turn. Risk and Exec are deterministic by design: the agents that sign and submit funds re-check every number instead of trusting a model.
+Each agent has its own key and on-chain role, and the four liquidation agents each have an ENS name. They run inside each market's worker process; the Steward runs as its own process. Scout, Sniper and Steward use an LLM on Cloudflare Workers AI, and Risk uses one to explain its decisions. If the model is unavailable, Scout and Sniper fall back to rules and keep liquidating; the Steward simply skips that turn. Risk and Exec are deterministic by design: the agents that sign and submit funds re-check every number instead of trusting a model.
 
 | Agent | Decides | Model |
 |---|---|---|

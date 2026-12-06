@@ -13,21 +13,22 @@ export const maxPremiumBps = 300n; // pay at most 3% above the oracle price
 
 // The swap's price limit: the oracle price raised by the premium (buying WETH with USDC moves the price up).
 // Price is a square in sqrtPriceX96, so the limit is the oracle sqrt times sqrt(1 + premium).
-// The pool fee (hundredths of a basis point) comes out of the premium, so price plus fee stays within it.
+// The pool fee (hundredths of a basis point) comes out of the premium, plus one basis point because the fee is taken
+// from the input (it costs fee / (1 - fee)), so price plus fee stays within the premium.
 export function refuelPriceLimit({ wethUsd, usdcUsd, premiumBps = maxPremiumBps, poolFee = 0 }) {
-  const room = premiumBps - BigInt(poolFee) / 100n;
+  const room = premiumBps - BigInt(poolFee) / 100n - (poolFee > 0 ? 1n : 0n);
   if (room <= 0n) throw new Error("The pool fee exceeds the refuel premium");
   const oracle = oracleSqrtPriceX96({ wethUsd, usdcUsd });
   return oracle * isqrt((10_000n + room) * 10n ** 20n) / 10n ** 12n;
 }
 
-// Refuel only when no worker gas top-up is near: every funded agent at least a quarter above its low balance, or a
+// Refuel only when no worker gas top-up is near: every funded agent at least two gas margins above its low balance, or a
 // treasury too close to the rule's reserve to send that top-up and its gas (then the worker cannot send it at all).
 export const topupGasMargin = 10_000_000_000_000n; // 0.00001 ETH, far above one Base Sepolia transfer's gas
 export function topupsQuiet(rules, balances, treasuryEth) {
   return rules.filter((rule) => rule.asset === "native" && rule.donorRole === "treasury").every((rule) => {
     const balance = balances[rule.recipientRole] ?? 0n;
-    if (4n * balance >= 5n * BigInt(rule.lowBalance)) return true;
+    if (balance >= BigInt(rule.lowBalance) + 2n * topupGasMargin) return true;
     const need = BigInt(rule.targetBalance) - balance < BigInt(rule.maxTransfer) ? BigInt(rule.targetBalance) - balance : BigInt(rule.maxTransfer);
     return treasuryEth <= BigInt(rule.donorFloor) + need + topupGasMargin;
   });

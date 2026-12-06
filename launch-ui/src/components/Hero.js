@@ -3,6 +3,15 @@ import { useRef } from "react";
 import { DeskVisual } from "./DeskVisual";
 
 const LINES = ["Liquidations", "that pay", "liquidity providers"];
+const POINTS = [
+  "Agents hunt risky loans around the clock.",
+  "Liquidated in one atomic Uniswap v4 flash transaction.",
+  "LPs share the profit; agents earn their cut on chain.",
+  "Each liquidating agent has its own ENS name.",
+  "Scout, Sniper and Risk pay for their AI inference from their earnings.",
+  "Liquidations and strategy changes run through Bloxchain (Particle CS).",
+  "AI proposes, simulations decide, a human approves strategy changes.",
+];
 
 const MaskedLine = ({ text, i }) => (
   <span className="block overflow-hidden pb-[0.06em]">
@@ -50,16 +59,18 @@ export const Hero = ({ desk, replay, sourceStatus }) => {
             <MaskedLine key={l} text={l} i={i} />
           ))}
         </h1>
-        <motion.p
+        <motion.div
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.9, duration: 0.9 }}
-          className="mt-8 max-w-xl text-base md:text-lg text-[var(--ink-2)] leading-relaxed"
+          className="hero-intro mt-8 text-base md:text-lg text-[var(--ink-2)] leading-relaxed"
+          data-testid="hero-intro"
         >
-          Five agents hunt for risky loans around the clock, liquidate them in one atomic transaction, and share the profit
-          with Uniswap v4 LPs, each liquidating agent earning its cut on chain. Scout, Sniper and Risk pay for their own inference from
-          those earnings. AI agents propose, simulations decide, and a human approves strategy changes.
-        </motion.p>
+          <p>FlashSquad is an autonomous liquidation desk.</p>
+          <ul className="hero-points">
+            {POINTS.map((point) => <li key={point}>{point}</li>)}
+          </ul>
+        </motion.div>
         <div className="mt-14 md:mt-20">
           {sourceStatus}
           <DeskVisual desk={desk} replay={replay} />

@@ -17,3 +17,8 @@
 .notable-row { display: grid; grid-template-columns: 1fr; gap: 0.25rem 1rem; align-items: center; }
 @media (min-width: 768px) { .notable-row { grid-template-columns: 150px 1fr 140px 170px 120px; } }
 .hero-headline { font-size: clamp(2.25rem, 9.5vw, 7.5rem); }
+.hero-points { margin-top: 0.75rem; list-style: none; padding: 0; }
+.hero-points li { position: relative; padding-left: 1.5rem; margin-top: 0.35rem; }
+.hero-points li::before { content: "→"; position: absolute; left: 0; color: var(--ink-3, currentColor); }
+.hero-intro { max-width: 36rem; }
+@media (min-width: 768px) { .hero-intro { max-width: 48rem; } .hero-points li { white-space: nowrap; } }

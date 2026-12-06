@@ -26,9 +26,10 @@ test("the minimum WETH out is the oracle amount less the 3% premium", () => {
 
 test("the pool fee comes out of the 3% premium", () => {
   const oracle = oracleSqrtPriceX96({ wethUsd, usdcUsd });
-  const limit = refuelPriceLimit({ wethUsd, usdcUsd, poolFee: 500 }); // 0.05% fee -> price limit at oracle +2.95%
+  const limit = refuelPriceLimit({ wethUsd, usdcUsd, poolFee: 500 }); // 0.05% fee -> price limit at oracle +2.94%
   const priceRatio = Number(limit) ** 2 / Number(oracle) ** 2;
-  assert.ok(Math.abs(priceRatio - 1.0295) < 1e-6, `limit is ${priceRatio}x the oracle price`);
+  assert.ok(Math.abs(priceRatio - 1.0294) < 1e-6, `limit is ${priceRatio}x the oracle price`);
+  assert.ok(priceRatio / (1 - 0.0005) <= 1.03, "price plus the input fee stays within 3%");
   assert.throws(() => refuelPriceLimit({ wethUsd, usdcUsd, poolFee: 30_000 }), /exceeds/);
 });
 
@@ -36,12 +37,13 @@ test("refuel waits while a worker gas top-up is near, unless the treasury cannot
   const rule = (recipientRole, lowBalance) => ({ donorRole: "treasury", recipientRole, asset: "native", lowBalance, targetBalance: "1000", maxTransfer: "400", donorFloor: "1000" });
   const rules = [rule("executor", "200"), rule("scout", "40")];
   const rich = 10n ** 18n;
-  assert.equal(topupsQuiet(rules, { executor: 250n, scout: 50n }, rich), true); // exactly a quarter above
-  assert.equal(topupsQuiet(rules, { executor: 249n, scout: 500n }, rich), false);
+  const m = 2n * topupGasMargin;
+  assert.equal(topupsQuiet(rules, { executor: 200n + m, scout: 40n + m }, rich), true); // exactly two gas margins above
+  assert.equal(topupsQuiet(rules, { executor: 199n + m, scout: 40n + m }, rich), false);
   assert.equal(topupsQuiet(rules, { executor: 900n }, rich), false); // unknown balance counts as empty
   // Executor empty: the worker would send min(target, maxTransfer) = 400 plus gas above the 1000 reserve.
   const edge = 1000n + 400n + topupGasMargin;
-  const scoutOk = { scout: 500n };
+  const scoutOk = { scout: 40n + 2n * topupGasMargin };
   assert.equal(topupsQuiet(rules, { executor: 0n, ...scoutOk }, edge), true); // reserve + 1 wei case: worker cannot pay
   assert.equal(topupsQuiet(rules, { executor: 0n, ...scoutOk }, edge + 1n), false);
   assert.equal(topupsQuiet([{ donorRole: "scout", recipientRole: "risk", asset: "native", lowBalance: "9" }], {}, 0n), true);

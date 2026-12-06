@@ -118,8 +118,10 @@ async function main() {
       let alive = false;
       try { process.kill(holder, 0); alive = true; } catch {}
       if (alive) { log({ event: "INFERENCE_BILLING", status: "ANOTHER_RUN", pid: holder }); return; }
-      unlinkSync(lock);
-      take();
+      // A dead holder's lock is moved aside atomically: of two runs that both saw it, only one rename succeeds.
+      try { renameSync(lock, `${lock}.stale-${process.pid}`); } catch { log({ event: "INFERENCE_BILLING", status: "ANOTHER_RUN" }); return; }
+      unlinkSync(`${lock}.stale-${process.pid}`);
+      try { take(); } catch { log({ event: "INFERENCE_BILLING", status: "ANOTHER_RUN" }); return; }
     }
     process.on("exit", () => { try { unlinkSync(lock); } catch {} });
   }
