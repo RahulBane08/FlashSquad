@@ -221,16 +221,24 @@ async function withTrackWriterLock(lock, write) {
 const nonceError = /nonce too low|nonce provided for the transaction .*lower than the current nonce|already known|replacement (?:transaction )?underpriced/i;
 
 // Queue writes in this process and hold the shared lock through reads, nonce retry, and confirmation.
-export function createTrackRecorder(write, report) {
+// A dropped RPC reply or timeout. Retrying is safe: a record that did land makes the retry fail with "already recorded".
+const transientError = /HTTP request failed|took too long|timed? ?out|ETIMEDOUT|ECONNRESET|fetch failed|status: 429/i;
+
+export function createTrackRecorder(write, report, { retryDelays = [5_000, 20_000] } = {}) {
   const lock = process.env.FLASHSQUAD_ENS_LOCK ?? join(homedir(), ".flashsquad", "ens-writer.lock");
   let queue = Promise.resolve();
   return (input) => {
     queue = queue.then(() => withTrackWriterLock(lock, async () => {
-      try {
-        return await write(input);
-      } catch (error) {
-        if (!nonceError.test(`${error.shortMessage ?? ""} ${error.message} ${error.details ?? ""}`)) throw error;
-        return write(input);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await write(input);
+        } catch (error) {
+          const text = `${error.shortMessage ?? ""} ${error.message} ${error.details ?? ""}`;
+          if (nonceError.test(text)) return write(input);
+          // Seen live: one "HTTP request failed" lost a Sniper win's track record for good.
+          if (!transientError.test(text) || attempt >= retryDelays.length) throw error;
+          await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+        }
       }
     }))
       .then((hash) => report({ status: "ENS_TRACK_RECORD", hash }))

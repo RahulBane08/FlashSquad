@@ -115,6 +115,30 @@ test("a failed track-record write is reported and the next one still runs", asyn
   ]);
 });
 
+test("a transient RPC failure is retried, up to two times; other failures are not", async (t) => {
+  await useLock(t);
+  const reports = [];
+  const calls = {};
+  const failures = { "0xa": ["HTTP request failed."], "0xb": ["HTTP request failed.", "The request took too long to respond.", "HTTP request failed."],
+    "0xc": ["execution reverted: Settlement already recorded"] };
+  const record = createTrackRecorder(async (hash) => {
+    calls[hash] = (calls[hash] ?? 0) + 1;
+    const message = failures[hash]?.[calls[hash] - 1];
+    if (message) throw new Error(message);
+    return `ens-${hash}`;
+  }, (value) => reports.push(value), { retryDelays: [1, 1] });
+  record("0xa");
+  record("0xb");
+  await record("0xc");
+  // 0xa recovers on its second try; 0xb fails three times and is reported; 0xc is not a transient error, one try only.
+  assert.deepEqual(calls, { "0xa": 2, "0xb": 3, "0xc": 1 });
+  assert.deepEqual(reports, [
+    { status: "ENS_TRACK_RECORD", hash: "ens-0xa" },
+    { status: "ENS_TRACK_RECORD_FAILED", error: "HTTP request failed." },
+    { status: "ENS_TRACK_RECORD_FAILED", error: "execution reverted: Settlement already recorded" },
+  ]);
+});
+
 test("two track recorders sharing a lock serialize writes", async (t) => {
   const lock = await useLock(t);
   const events = [];
