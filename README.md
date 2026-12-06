@@ -1,6 +1,6 @@
 # FlashSquad
 
-FlashSquad is a governed liquidation desk that borrows from Uniswap v4 and shares liquidation surplus with LPs. Scout compares a collateral sale alone with a sale followed by arbitrage. Risk rechecks the result and signs the minimum surplus and exact route. Executor submits the signed call through Bloxchain. One transaction liquidates, settles the original draw, and distributes the surplus.
+FlashSquad is a governed liquidation desk run by five autonomous agents: **Scout, Sniper, Risk, Exec and Steward**. It borrows from Uniswap v4 and shares liquidation surplus with LPs. Scout compares a collateral sale alone with a sale followed by arbitrage. Risk rechecks the result and signs the minimum surplus and exact route. Executor submits the signed call through Bloxchain. One transaction liquidates, settles the original draw, and distributes the surplus.
 
 **Live desk:** [flashsquad.vercel.app](https://flashsquad.vercel.app) · feed [`/api/desk`](https://flashsquad.vercel.app/api/desk). Cloud workers run around the clock on Base Sepolia across two markets:
 
@@ -52,6 +52,16 @@ In each settlement below, the live Morpho worker chose Sniper's route, a liquida
 | [`0x0af3…01d5`](https://sepolia.basescan.org/tx/0x0af350e9488760da60ef3337787addeede06b76567274dc14e3a8a14a8b501d5) | 150.72 mUSDC | 203.80 mUSDC | 10.19 mUSDC |
 
 ## Agent profiles
+
+Each agent runs as its own process with its own key, ENS name and on-chain role. Scout, Sniper and Steward use an LLM on Cloudflare Workers AI. If the model is unavailable, Scout and Sniper fall back to rules and keep liquidating; the Steward simply skips that turn. Risk and Exec are deterministic by design: the agents that sign and submit funds re-check every number instead of trusting a model.
+
+| Agent | Decides | Model |
+|---|---|---|
+| Scout | Which routes to explore; the best simulated surplus wins | Llama 3.3 (rules fallback) |
+| Sniper | Proposes an arbitrage leg and its size | Llama 3.3 (rules fallback) |
+| Risk | Re-simulates and signs the minimum surplus | Deterministic |
+| Exec | Submits through the Bloxchain governed account | Deterministic |
+| Steward | Strategy changes, held on chain for the operator | gpt-oss-120b |
 
 ### Scout
 
