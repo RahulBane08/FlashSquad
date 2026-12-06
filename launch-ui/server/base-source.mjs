@@ -55,10 +55,10 @@ const strategies = {
   "0x22155c634b15d1d99cd3bbf889800c9e1812f097039b60d825ecbe69f8119792": "Aave v3",
 };
 export const agentList = [
-  { id: "scout", name: "Scout", ens: "scout.flashsquad.eth", role: "Finds eligible borrower positions." },
-  { id: "sniper", name: "Sniper", ens: "sniper.flashsquad.eth", role: "Tests whether an arbitrage leg improves the baseline." },
-  { id: "risk", name: "Risk", ens: "risk.flashsquad.eth", role: "Reviews the route and signs the governed plan." },
-  { id: "executor", name: "Executor", ens: "exec.flashsquad.eth", role: "Submits the plan and confirms the transaction." },
+  { id: "scout", name: "Scout", ens: "scout.flashsquad.eth", model: "AI agent · Llama 3.3", role: "Finds eligible borrower positions and chooses which liquidation routes to test." },
+  { id: "sniper", name: "Sniper", ens: "sniper.flashsquad.eth", model: "AI agent · Llama 3.3", role: "Proposes an arbitrage leg and its size when it would beat liquidation alone." },
+  { id: "risk", name: "Risk", ens: "risk.flashsquad.eth", model: "Deterministic agent", role: "Re-simulates the chosen route and signs the governed plan. No model: it checks every number." },
+  { id: "executor", name: "Executor", ens: "exec.flashsquad.eth", model: "Deterministic agent", role: "Submits the signed plan through the governed account and confirms the transaction." },
 ];
 const tokenAliases = {
   "0x4ad57a5253b95c38a3f1f37d1224f6faa3bfc58f": "mUSDC",

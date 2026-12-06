@@ -49,7 +49,7 @@ function App() {
                 ` · last checked ${new Date(sources.chain_updated_at).toISOString().slice(11, 19)} UTC`}
             </span>
             <span>Wallet balances · {disconnected && sources?.balances_updated_at ? "stale" : sources?.balances || "loading"}</span>
-            <span>Worker telemetry · {disconnected && sources?.worker_updated_at ? "stale" : sources?.worker || "unavailable"}</span>
+            <span>Agent telemetry · {disconnected && sources?.worker_updated_at ? "stale" : sources?.worker || "unavailable"}</span>
           </>
       </div>
   );

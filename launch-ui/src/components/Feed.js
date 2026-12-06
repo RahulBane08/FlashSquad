@@ -7,7 +7,7 @@ import { Reveal, SectionHead } from "./Primitives";
 const FILTERS = ["all", "scout", "sniper", "risk", "executor", "steward", "split"];
 
 // The Steward governs the strategy rather than settling liquidations, so it has no payout or ENS name.
-const STEWARD = { id: "steward", name: "Steward", ens: "AI strategy agent",
+const STEWARD = { id: "steward", name: "Steward", ens: "no payout", model: "AI agent · gpt-oss-120b",
   role: "Proposes strategy changes, such as which pools to use. The chain holds each change until a human operator approves or cancels it." };
 
 const Roster = ({ agents }) => (
@@ -18,6 +18,7 @@ const Roster = ({ agents }) => (
           <span className="font-display font-bold uppercase text-2xl" style={{ color: AGENT_COLOR[a.id] }}>{a.name}</span>
           <span className="font-mono text-xs text-[var(--ink-2)] truncate">{a.ens}</span>
         </div>
+        {a.model && <p className="mt-1 label" style={{ color: AGENT_COLOR[a.id] }} data-testid={`agent-model-${a.id}`}>{a.model}</p>}
         <p className="mt-1.5 text-[13px] text-[var(--ink-2)]">{a.role}</p>
         {a.payment_preference && (
           <p className="mt-1.5 text-[13px] text-[var(--ink-2)]" data-testid={`agent-paid-in-${a.id}`}>
