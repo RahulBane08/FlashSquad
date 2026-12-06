@@ -65,12 +65,24 @@ const Fact = ({ label, children }) => children == null ? null : (
   <div className="break-words"><div className="text-[var(--ink-2)]">{label}</div>{children}</div>
 );
 
+const legAmount = (value) => value?.amount == null ? "—"
+  : `${Number(value.amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${value.token ?? ""}`.trim();
+const legRole = (i, count) => count === 1 ? "Collateral sale" : i === 0 ? "Collateral sale" : "Arbitrage";
+
+// One row per executor swap, in the ledger's style: pool label above, paid (out) and received (in) in mono.
 const SwapLegs = ({ legs }) => (
-  <ol className="space-y-1.5 text-sm">
+  <ol className="divide-y divide-[var(--line)] border-y border-[var(--line)]" data-testid="drawer-swap-legs">
     {legs.map((leg, i) => (
-      <li key={i}>
-        Sold {quantity(leg.paid) ?? "amount unavailable"} → bought {quantity(leg.received) ?? "amount unavailable"}
-        {(leg.pool_label || leg.pool) && <> · <span title={leg.pool}>{leg.pool_label || short(leg.pool)}</span></>}
+      <li key={i} className="py-2.5">
+        <div className="flex items-baseline justify-between gap-3">
+          <span className="label">{String(i + 1).padStart(2, "0")} · {legRole(i, legs.length)}</span>
+          <span className="font-mono text-[11px] text-[var(--ink-2)] truncate" title={leg.pool}>{leg.pool_label || short(leg.pool)}</span>
+        </div>
+        <div className="flex items-center justify-between gap-3 mt-1 font-mono text-sm">
+          <span className="text-rose-300">−{legAmount(leg.paid)}</span>
+          <span className="text-[var(--ink-2)]" aria-hidden="true">→</span>
+          <span className="text-emerald-300">+{legAmount(leg.received)}</span>
+        </div>
       </li>
     ))}
   </ol>
