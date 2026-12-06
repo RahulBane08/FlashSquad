@@ -131,6 +131,52 @@ FLASHSQUAD_ENS_NAMESPACE=flashsquad.eth npm run verify:receipt -- --combined
 
 The verifier resolves each name and matches it to the actual Scout, Risk, or Executor address in the Base Sepolia transactions. The local desk can run the same live check. Opt-in registration uses test ETH, `ENS_PUBLISH=1`, the test keys file, and an approved HTTPS URL for the agent profiles. A `sniper` key in that file adds `sniper.<namespace>`. `node script/ens-agents.mjs --trace <settlement hash>` traces one Base Sepolia settlement (`BASE_SEPOLIA_RPC_URL`): both agents' names, the winner recorded in ENS, that the executor paid the ENS Scout address, and for a Sniper win that the recorded forward moved exactly the settlement's `eachAgent` from Scout to Sniper.
 
+## Inside one settlement
+
+Each step of a settlement is one line of [`ModularLiquidationExecutor.sol`](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol). The links are pinned to a commit so the line numbers stay exact.
+
+| Step | Code |
+|---|---|
+| The governed account calls the executor; a plan signed for an older policy version reverts | [L191](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L191) · [L193](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L193) |
+| Uniswap v4 `unlock` opens the flash accounting session | [L202](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L202) |
+| The flash draw takes the loan token from the PoolManager | [L251](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L251) |
+| The lender adapter liquidates the borrower with the drawn funds | [L256](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L256) |
+| Each approved swap step runs in a v4 pool: the collateral sale, then the optional arbitrage leg | [L265](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L265) · [L296](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L296) |
+| No token other than the loan token may be left over | [L268](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L268) |
+| The surplus must clear the minimum that Risk signed | [L272](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L272) |
+| The LP share is donated to the rebate pool's in-range liquidity | [L277](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L277) |
+| The draw and the donation are repaid with `sync` and `settle` | [L279](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L279) · [L307](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L307) |
+| Agent and treasury payouts, with `SniperPaid` when Sniper's route won | [L208](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L208) · [L212](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol#L212) |
+
+### Sniper wins on Base Sepolia
+
+In each settlement below, the live Morpho worker chose Sniper's route, a liquidation plus an arbitrage leg between the two v4 pools, over the liquidation-only route. `node script/ens-agents.mjs --trace <hash>` reads the winner from ENS and checks the payout on chain. The first settlement came before the worker feed, which now records the liquidation-only quote.
+
+| Settlement | Liquidation only | Sniper's route | Paid to each agent |
+|---|---|---|---|
+| [`0x0d1a…65b5`](https://sepolia.basescan.org/tx/0x0d1ac86c381106e36732a621705d5fcf2a345c1ab1fb97f761e1bc069e0c65b5) | — | 273.64 mUSDC | 13.68 mUSDC |
+| [`0x4823…9ff4`](https://sepolia.basescan.org/tx/0x482309ad8daab6fb7c93c7674de26d1ce4e43e6e0729dc6c81b4f568dcdb9ff4) | 151.06 mUSDC | 281.23 mUSDC | 14.06 mUSDC |
+| [`0x06cc…c216`](https://sepolia.basescan.org/tx/0x06cceda95b6b044e74786b22e1f5c331120867c7dedcdcbbdd597caeca60c216) | 132.55 mUSDC | 201.85 mUSDC | 10.09 mUSDC |
+| [`0xad85…feed`](https://sepolia.basescan.org/tx/0xad85ff011ce1972f1af8a07e57bd1005e5fba29a8f8411a4ed56883638e6feed) | 128.84 mUSDC | 204.56 mUSDC | 10.23 mUSDC |
+| [`0xc7a8…b06f`](https://sepolia.basescan.org/tx/0xc7a8e1e5a7dcf76538dfdb377eab4ddebf60602e8b52588c8e9aa88871fdb06f) | 122.42 mUSDC | 292.97 mUSDC | 14.65 mUSDC |
+| [`0x50ea…2bb0`](https://sepolia.basescan.org/tx/0x50eabaa047292b55e6cc561b8b53d8168928fbab20eb56d6136de1515c962bb0) | 119.67 mUSDC | 297.01 mUSDC | 14.85 mUSDC |
+| [`0x0af3…01d5`](https://sepolia.basescan.org/tx/0x0af350e9488760da60ef3337787addeede06b76567274dc14e3a8a14a8b501d5) | 150.72 mUSDC | 203.80 mUSDC | 10.19 mUSDC |
+
+## Live worker feed
+
+Each lending worker appends its decisions to `~/.flashsquad/telemetry.ndjson` (or `FLASHSQUAD_TELEMETRY`): every scan, each eligible position, the Sniper model's proposal, the route comparison as a capture record, and Risk's approval. One opportunity id joins those events from discovery to the settled transaction hash. When both workers reconcile the shared transaction outbox, the one that closes the entry writes the settlement, so each settlement appears once. The feed holds no keys, signed transactions or RPC URLs.
+
+## Continuous demo rounds
+
+`script/demo-cycle.mjs` keeps Morpho liquidation targets coming for the running workers. It opens a demo round, waits for the worker's `Liquidate` log, pauses 2 to 5 minutes, and opens the next. When the sale pool's discount to the alternative pool passes 3000 bps, `script/morpho-repeg.mjs` buys collateral back to a 1000 bps gap first, so the Sniper still has an arbitrage leg to find. The cycle pauses while the owner or executor wallet holds less than 0.0005 ETH.
+
+```bash
+node --env-file=.env.flashsquad.local script/demo-cycle.mjs --cycles=3   # omit --cycles to run until stopped
+node --env-file=.env.flashsquad.local script/morpho-repeg.mjs            # dry run: shows the current gap
+```
+
+One re-peg on Base Sepolia moved the gap from 3052 to 1000 bps: [re-peg swap](https://sepolia.basescan.org/tx/0xab12ed4e0b2a148fa4af967ece5667fa44881cd21d0c4977e454b5a241f13a5d).
+
 ## Agent profiles
 
 ### Scout
