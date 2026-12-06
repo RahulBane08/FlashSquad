@@ -54,8 +54,10 @@ test("journals before broadcast and restarts with the exact signed bytes", async
   receipt = { status: "success" };
   assert.equal((await recover(121n, async () => false)).status, "CONFIRMING");
   assert.equal(outbox.pending(proposal.scope).hash, queued.hash);
-  assert.equal((await recover(121n)).status, "REJECTED");
+  assert.deepEqual(await recover(121n), { status: "REJECTED", hash: queued.hash, finalized: true });
   assert.equal(outbox.pending(proposal.scope), undefined);
+  // Reconciling the same entry again (the other worker, later) reports the outcome but did not finalize it.
+  assert.deepEqual(await recover(121n), { status: "REJECTED", hash: queued.hash, finalized: false });
   assert.equal(outbox.get(proposal.id).raw, null);
 });
 
@@ -67,7 +69,9 @@ test("a second process cannot reserve a second pending nonce or exceed the gas b
   const queued = first.enqueue(proposal);
   const other = { ...proposal, id: "position:log-2", raw: "0x5678", gasCap: 1n };
   assert.equal(second.enqueue(other), null);
-  first.finish(queued.hash, "SETTLED");
+  // Compare-and-set: the first process to close the entry is told so; the second is not.
+  assert.equal(first.finish(queued.hash, "SETTLED"), true);
+  assert.equal(second.finish(queued.hash, "SETTLED"), false);
   assert.equal(second.enqueue({ ...other, gasCap: proposal.gasCap }), null);
   assert.equal(second.enqueue({ ...proposal, raw: "0x9012", gasCap: 1n }), null);
   assert.equal(second.enqueue(other).status, "PENDING");

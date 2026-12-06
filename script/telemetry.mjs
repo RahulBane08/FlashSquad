@@ -62,14 +62,15 @@ export function strategyMarkets({ strategyId, market, configured = {} }) {
   return (id) => table.get(String(id).toLowerCase());
 }
 
-// The event for a recovered settlement, or null when it is not final, its strategy's market is unknown, or it belongs
-// to another worker's strategy. Both workers share the outbox and both settle its pending entry, so without the owner
-// check every settlement was written twice (seen live: two `approved` lines 1 ms apart for 0x482309ad).
-export function recoveredEvent({ id, outcome, marketOf, ownStrategyId }) {
-  assert.match(String(ownStrategyId), /^0x[0-9a-fA-F]{64}$/, "recoveredEvent needs this worker's strategy ID");
+// The event for a recovered settlement, or null when it is not final, this process did not finalize it, or its
+// strategy's market is unknown. Both workers share the outbox and both reconcile its pending entry; only the one whose
+// compare-and-set closed the row writes the event, so each settlement is written exactly once by whichever worker
+// reached it first (an owner-only rule lost the event whenever the other worker got there first, seen live).
+export function recoveredEvent({ id, outcome, marketOf }) {
   if (outcome?.status !== "SETTLED" && outcome?.status !== "REJECTED") return null;
+  if (outcome.finalized !== true) return null;
   const parsed = parseOutboxId(id);
-  if (!parsed || parsed.strategyId.toLowerCase() !== ownStrategyId.toLowerCase()) return null;
+  if (!parsed) return null;
   const market = marketOf(parsed.strategyId);
   if (!market) return null;
   return { chainId: parsed.chainId, market, kind: outcome.status === "SETTLED" ? "approved" : "rejected",

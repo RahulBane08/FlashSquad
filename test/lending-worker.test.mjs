@@ -21,7 +21,7 @@ export function useTelemetry(sink) {
 }
 
 async function runWorker(t, { enabled = true, warmError, settlement, tokenError, preferAlternative, morphoMarket,
-  buildError, tokenDecimals = 6 } = {}) {
+  buildError, tokenDecimals = 6, lostRace = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "lending-worker-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   t.mock.method(globalThis, "fetch", async () => { throw new Error("Worker tests do not use network"); });
@@ -58,8 +58,10 @@ async function runWorker(t, { enabled = true, warmError, settlement, tokenError,
     }
     if (++reconciliations === 1 && settlement === "pending") return { status: "CONFIRMING", hash: entry.hash };
     const status = settlement === "rejected" ? "REJECTED" : "SETTLED";
-    outbox.finish(entry.hash, status);
-    return { status, hash: entry.hash };
+    // lostRace: the other worker sharing the outbox closed this entry first.
+    if (lostRace) outbox.finish(entry.hash, status);
+    const finalized = outbox.finish(entry.hash, status);
+    return { status, hash: entry.hash, finalized };
   };
   client = {
     getChainId: async () => 84532,
@@ -246,13 +248,34 @@ test("missing token metadata skips capture and the submission still settles", as
 test("invalid token metadata is reported and skipped", async (t) => {
   const { feed, reports } = await runWorker(t, { settlement: "immediate", tokenDecimals: 37 });
   assert.deepEqual(reports.map(({ status }) => status), ["TELEMETRY_TOKEN_UNKNOWN", "NO_CANDIDATE", "SETTLED"]);
-  assert.equal((await readFeed(feed)).at(-1).kind, "approved");
+  const events = await readFeed(feed);
+  assert.equal(events.at(-1).kind, "approved");
+  assert.equal(events.filter(({ kind }) => kind === "capture").length, 0);
 });
 
 test("a capture construction error does not interrupt recovery", async (t) => {
   const { feed, reports } = await runWorker(t, { settlement: "immediate", buildError: new Error("capture failed") });
   assert.deepEqual(reports.map(({ status }) => status), ["NO_CANDIDATE", "SETTLED"]);
-  assert.equal((await readFeed(feed)).at(-1).kind, "approved");
+  const events = await readFeed(feed);
+  assert.equal(events.at(-1).kind, "approved");
+  assert.equal(events.filter(({ kind }) => kind === "capture").length, 0);
+});
+
+test("an immediate settlement that the other worker already closed writes no settlement events here", async (t) => {
+  const { feed, reports } = await runWorker(t, { settlement: "immediate", lostRace: true });
+  assert.equal(reports.at(-1).status, "SETTLED");
+  const events = await readFeed(feed);
+  assert.equal(events.filter(({ transaction }) => transaction !== undefined).length, 0);
+  assert.equal(events.filter(({ kind }) => kind === "approved").length, 0);
+});
+
+test("a recovery that the other worker already closed writes no settlement events here", async (t) => {
+  const { feed, reports } = await runWorker(t, { enabled: false, settlement: "pending", preferAlternative: true, lostRace: true });
+  assert.deepEqual(reports.map(({ status }) => status), ["NO_CANDIDATE", "CONFIRMING", "SETTLED"]);
+  const events = await readFeed(feed);
+  // The unlinked capture and the in-flight `approved` remain; neither an `approved` with the hash nor a linked capture.
+  assert.equal(events.filter(({ transaction }) => transaction !== undefined).length, 0);
+  assert.equal(events.filter(({ kind }) => kind === "capture").length, 1);
 });
 
 test("a rejected direct submission keeps the capture unlinked", async (t) => {

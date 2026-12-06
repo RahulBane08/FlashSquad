@@ -212,7 +212,7 @@ async function tick() {
     const outcome = await recover(pending, block);
     report(outcome);
     emit("scan");
-    const settled = recoveredEvent({ id: pending.id, outcome, marketOf, ownStrategyId: quotePolicy.strategyId });
+    const settled = recoveredEvent({ id: pending.id, outcome, marketOf });
     if (settled) {
       telemetry.emit(settled);
       if (settled.kind === "approved" && settled.transaction) {
@@ -360,10 +360,10 @@ async function tick() {
       const outcome = await recover(entry, block);
       report({ ...outcome, borrower: best.trade.borrower, strategyId: best.trade.strategyId,
         route: best.mode, expectedNet: best.expectedNet, winner: best.agent, discovery: search, review });
-      if (outcome.status === "SETTLED" || outcome.status === "REJECTED") {
+      if ((outcome.status === "SETTLED" || outcome.status === "REJECTED") && outcome.finalized) {
         emit(outcome.status === "SETTLED" ? "approved" : "rejected", { opportunity, transaction: outcome.hash });
         if (outcome.status === "SETTLED" && outcome.hash) telemetry.settleCapture({ opportunity, transaction: outcome.hash });
-      } else {
+      } else if (outcome.status !== "SETTLED" && outcome.status !== "REJECTED") {
         emit("approved", { opportunity });
       }
     } else {

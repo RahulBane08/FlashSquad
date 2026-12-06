@@ -122,10 +122,12 @@ export function openSubmissionOutbox(filename) {
         throw error;
       }
     },
+    // Compare-and-set: true only for the one process whose update moved the row out of PENDING.
     finish: (hash, status) => {
       assert.ok(status === "SETTLED" || status === "REJECTED");
-      finish.run(status, hash);
+      const finalized = finish.run(status, hash).changes === 1;
       if (status === "REJECTED") voidPayout.run(hash);
+      return finalized;
     },
     payoutsDue: (payer) => payoutsDue.all(payer),
     payoutOf: (settlement) => payoutOf.get(settlement),
@@ -164,8 +166,9 @@ export async function reconcileSubmission({ client, outbox, entry, blockTimestam
     if (!await confirmed(receipt)) return { status: "CONFIRMING", hash: entry.hash };
     // A governed transaction can return a successful outer receipt with a failed inner call.
     const status = receipt.status === "success" && verify(receipt) ? "SETTLED" : "REJECTED";
-    outbox.finish(entry.hash, status);
-    return { status, hash: entry.hash };
+    // Both workers share the outbox and may reconcile the same entry; `finalized` marks the one that closed it.
+    const finalized = outbox.finish(entry.hash, status);
+    return { status, hash: entry.hash, finalized };
   }
   const submitted = await present(() => client.getTransaction({ hash: entry.hash }), TransactionNotFoundError);
   if (submitted) return { status: "PENDING", hash: entry.hash };
