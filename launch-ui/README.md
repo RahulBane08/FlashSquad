@@ -28,12 +28,9 @@ The index persists its safe block and block hash, and checks the hash before adv
 
 For hosting, run one long-lived Node instance with a persistent index volume. Use an HTTPS reverse proxy if publishing. Keep the API and UI on the same origin. The HTTP service has no signing or transaction submission endpoints.
 
-## Handoff when Claude is available
+## Worker feed
 
-1. Export a separate append-only NDJSON feed from the Aave and Morpho workers, off their quote and submission paths. Append a heartbeat after each completed scan, including scans with no eligible borrowers. Confirm the path and rotation strategy.
-2. Use the telemetry schema below for scan, proposal, approval and rejection events. Reuse the same `opportunity` across events for a single candidate. Supply the optional confirmed transaction hash when known.
-3. Emit a `capture` record with the estimates and inference details for the drawer. Include the opportunity ID before signing and the confirmed transaction hash after settlement.
-4. Verify one workloop emits its scan, opportunity, model decision and governed approval events with matching identifiers. Confirm that the existing worker cadence and latency are unchanged. Keep raw transactions, signatures, keys, private prompts and provider credentials outside this file.
+The FlashSquad Aave and Morpho workers append this feed to `~/.flashsquad/telemetry.ndjson`, off their quote and submission paths. Set `FLASHSQUAD_UI_TELEMETRY` to that file to show worker activity and enrich each capture's drawer. Each scan writes a heartbeat, including scans that find no eligible borrower. One `opportunity` id joins a candidate's events from discovery to its settled transaction, and each settlement is written once. The feed holds no raw transactions, signatures, keys, prompts or provider credentials.
 
 ```json
 {"chainId":84532,"market":"Morpho","kind":"no_opportunity","ts":"2026-12-05T20:00:00.000Z"}
