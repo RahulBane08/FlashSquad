@@ -58,6 +58,12 @@ const report = { mode: send ? "sent" : "dry-run", pool: priceOf(before.sqrt).toF
   gapBps: Math.round((priceOf(before.sqrt) / (Number(wethUsd) / Number(usdcUsd)) - 1) * 10_000),
   swap: swap ? { side: swap.zeroForOne ? "sell WETH" : "buy WETH with USDC", input: String(needed) } : null };
 
+// Above the oracle is left alone on purpose (the liquidation's own WETH sale lowers it): a no-op, not a failure.
+if (swap?.zeroForOne) {
+  console.log(JSON.stringify({ ...report, action: "none", reason: "pool above the oracle; the liquidation sale lowers it" }, null, 2));
+  process.exit(0);
+}
+
 if (send && swap) {
   assert.ok(!swap.zeroForOne, "Pool is above the oracle: selling WETH is not automated, the liquidation sale itself lowers it");
   const tx = async (request) => {
