@@ -8,7 +8,6 @@ const POINTS = [
   "LPs share the profit and agents pay for their inference from their earnings.",
   "Each agent has its own ENS name.",
   "Liquidations and strategy changes run through Bloxchain (Particle CS).",
-  "AI proposes, simulations decide, a human approves strategy changes.",
 ];
 
 const MaskedLine = ({ text, i }) => (
