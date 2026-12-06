@@ -1,5 +1,6 @@
 import { encodeFunctionData, erc20Abi, getAddress, keccak256, parseAbi, parseEventLogs,
   TransactionNotFoundError, TransactionReceiptNotFoundError } from "viem";
+import { acceptsPayment } from "./ens-payment-preference.mjs";
 import { modularAbi } from "./modular-scout.mjs";
 
 // Option A payout: the executor pays the agents' share to the on-chain Scout wallet. When another agent's proposal won
@@ -32,7 +33,9 @@ async function broadcast(client, raw, hash) {
 
 // Advances one payout by at most one step. The payer (Scout wallet) and recipient were journaled with the settlement by
 // the worker that won it, so another worker sharing the outbox can never redirect the share.
-export async function forwardPayout({ client, outbox, row, account, chainId, feeCap }) {
+// preference(agent), when given, returns the recipient agent's ENSIP-31 payment preference from ENS: a payout in a
+// token or on a chain the record does not list is held (nothing signed) until the record accepts it.
+export async function forwardPayout({ client, outbox, row, account, chainId, feeCap, preference }) {
   const { settlement, recipient } = row;
   if (getAddress(row.payer) !== getAddress(account.address)) throw new Error("This payout belongs to another Scout wallet");
   if (row.status === "SIGNED") return reconcilePayout({ client, outbox, row });
@@ -47,6 +50,9 @@ export async function forwardPayout({ client, outbox, row, account, chainId, fee
   // Only the wallet the executor actually paid can forward the share.
   if (getAddress(scout) !== getAddress(account.address)) throw new Error("The payout key is not the executor's Scout wallet");
   if (getAddress(recipient) === getAddress(scout)) throw new Error(`The ${row.agent} payout address is the Scout wallet`);
+  if (preference && !acceptsPayment(await preference(row.agent), { chainId, token })) {
+    return { status: "PAYOUT_PREFERENCE_MISMATCH", settlement, agent: row.agent, chainId, token: getAddress(token) };
+  }
   const amount = settled.args.eachAgent;
   if (amount === 0n) {
     outbox.closePayout(settlement, "NONE", "AWAITING");

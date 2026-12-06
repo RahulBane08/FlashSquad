@@ -74,9 +74,9 @@ function setup(t, { winner = "sniper", settle = "SETTLED", recipient = winner ==
     chain.receipts.set(hash, { status: "success", logs: [log(erc20Abi, "Transfer", transfer, token)] });
   };
   const signer = { ...account, signTransaction: (tx) => { chain.signatures++; return account.signTransaction(tx); } };
-  const run = async (box = outbox) => {
+  const run = async (box = outbox, extra = {}) => {
     const reports = [];
-    await runPayouts({ client, outbox: box, report: (value) => reports.push(value), account: signer, chainId: 84532, feeCap: 50n });
+    await runPayouts({ client, outbox: box, report: (value) => reports.push(value), account: signer, chainId: 84532, feeCap: 50n, ...extra });
     return reports;
   };
   return { outbox, open, chain, client, mine, run, settlement: entry.hash, signer, entries };
@@ -218,4 +218,27 @@ test("two payouts of one Scout wallet can never be journaled with the same nonce
   assert.deepEqual(reports.map(({ status }) => status), ["PAYOUT_SENT", "PAYOUT_TAKEN"]);
   assert.equal(chain.sent.length, 1);
   assert.deepEqual(entries.map(({ hash }) => outbox.payoutOf(hash).status), ["SIGNED", "AWAITING"]);
+});
+
+test("ENSIP-31: a payout the winner's payment preference does not list is held, unsigned, until the record accepts it", async (t) => {
+  const { chain, run, settlement } = setup(t);
+  const asked = [];
+  let record = [{ chainId: 84532, token: address("9") }, { chainId: 1, token }]; // other token here; this token on another chain
+  const preference = async (agent) => { asked.push(agent); return record; };
+  const [held] = await run(undefined, { preference });
+  assert.deepEqual(held, { status: "PAYOUT_PREFERENCE_MISMATCH", settlement, agent: "sniper", chainId: 84532, token });
+  assert.deepEqual([chain.signatures, chain.sent.length, asked], [0, 0, ["sniper"]]);
+  record = []; // an empty record declares nothing
+  assert.equal((await run(undefined, { preference }))[0].status, "PAYOUT_PREFERENCE_MISMATCH");
+  record = [{ chainId: 84532, token: token.toUpperCase().replace("0X", "0x") }];
+  assert.equal((await run(undefined, { preference }))[0].status, "PAYOUT_SENT");
+  assert.equal(chain.signatures, 1);
+});
+
+test("ENSIP-31: a failed preference read sends nothing and is retried on the next tick", async (t) => {
+  const { chain, run } = setup(t);
+  const [failed] = await run(undefined, { preference: async () => { throw new Error("HTTP request failed"); } });
+  assert.equal(failed.status, "PAYOUT_FAILED_STEP");
+  assert.equal(chain.signatures, 0);
+  assert.equal((await run(undefined, { preference: async () => [{ chainId: 84532, token }] }))[0].status, "PAYOUT_SENT");
 });

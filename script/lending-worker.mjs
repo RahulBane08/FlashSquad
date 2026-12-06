@@ -19,6 +19,7 @@ import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.m
 import { createTrackRecorder, recordPayout, recordSettlement, verifyAgentIdentity } from "./ens-directory.mjs";
 import { checkTopupRoles, readTopupLimits, runAgentTopup, runFundingRules } from "./agent-topup.mjs";
 import { runPayouts } from "./payout-forward.mjs";
+import { readPreference } from "./ens-payment-preference.mjs";
 
 const [filename, ...flags] = process.argv.slice(2);
 const replayFlags = flags.filter((flag) => /^--at-block=\d+$/.test(flag));
@@ -206,7 +207,9 @@ async function tick() {
         report(value);
         if (value.status === "PAYOUT_PAID" && recordTrack) recordTrack({ kind: "payout", hash: value.settlement });
       },
-      account: signer.payout.account, chainId: chain.id, feeCap: signer.feeCap });
+      account: signer.payout.account, chainId: chain.id, feeCap: signer.feeCap,
+      // ENSIP-31: the winner's own ENS record says which token and chain it accepts; read fresh for each payout.
+      ...(ensClient ? { preference: (agent) => readPreference(ensClient, `${agent}.${config.ens.namespace}`) } : {}) });
   }
   if (pending) {
     const outcome = await recover(pending, block);
