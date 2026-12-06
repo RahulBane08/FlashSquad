@@ -5,7 +5,7 @@ FlashSquad is a governed liquidation desk run by five autonomous agents: **Scout
 **Live desk:** [flashsquad.vercel.app](https://flashsquad.vercel.app) · feed [`/api/desk`](https://flashsquad.vercel.app/api/desk). Cloud workers run around the clock on Base Sepolia across two markets:
 
 - **Aave V3**: the real Base Sepolia Aave market and its Chainlink ETH feed. A borrower is parked just above health factor 1, and the agents liquidate it on their own when ETH ticks down.
-- **Morpho Blue**: a demo market on a mock oracle, so a fresh liquidation arrives every few minutes. Every third round is set up so that liquidation alone wins; the other rounds let Sniper's liquidation-plus-arbitrage route win. The desk shows both route types side by side.
+- **Morpho Blue**: a demo market on a mock oracle, so a fresh liquidation arrives every 10 to 15 minutes. Every third round is set up so that liquidation alone wins; the other rounds let Sniper's liquidation-plus-arbitrage route win. The desk shows both route types side by side.
 
 ## Notable settlements
 
@@ -133,7 +133,7 @@ Each agent has a name under `flashsquad.eth` on Ethereum Sepolia (ENSv2). The wo
 | address, `agent-context`, `agent-endpoint[web]` | Who the agent is and where to reach it. `ens-agents.mjs --trace` checks that the executor paid the address the name resolves to |
 | `payment-preference` (ENSIP-31) | ERC-7930 list of the tokens and chains the agent accepts. Both workers check it at start (`PAYMENT_PREFERENCE_OK`), and a payout the record does not accept is held unsigned. [Records](https://sepolia.etherscan.io/tx/0x2931de6cbc2f92a359338ebe7155de37e7180975d5757e2136c9da35e0cfa343) · [`script/ens-payment-preference.mjs`](script/ens-payment-preference.mjs) |
 | `agent-registration[…][id]` (ENSIP-25) | Links the name to its entry in the ERC-8004 AgentIdentity registry ([`0x8004A818…BD9e`](https://sepolia.etherscan.io/address/0x8004A818BFB912233c491871b3d84c89A494BD9e)). Each entry stores an on-chain registration file naming the ENS name back, so the link verifies from either side. Ids: scout 12020, risk 12021, exec 12022, sniper 12023. [Records](https://sepolia.etherscan.io/tx/0x83f7173b3caa1df3912b2a724162fd2e14ec654bdf9f8ef7a7727f0e7d8d7a17) · [`script/ens-agent-registry.mjs`](script/ens-agent-registry.mjs) |
-| Settlement track record | After each settlement the winning agent is written to ENS; the desk reads it back |
+| Settlement track record | After each settlement the winning agent is written to ENS (best effort); the desk reads it back |
 
 ```bash
 node script/ens-payment-preference.mjs    # reads all four records (dry run)
@@ -152,16 +152,16 @@ Run commands for these demos are in [docs/DETAILS.md](docs/DETAILS.md#testnet-de
 
 ## Continuous demo rounds
 
-`script/demo-cycle.mjs` keeps Morpho liquidation targets coming for the running workers. It opens a demo round, waits for the worker's `Liquidate` log, pauses 2 to 5 minutes, and opens the next. When the sale pool's discount to the alternative pool passes 3000 bps, `script/morpho-repeg.mjs` buys collateral back to a 1000 bps gap first, so the Sniper still has an arbitrage leg to find. The cycle pauses while the owner or executor wallet holds less than 0.0005 ETH.
+`script/demo-cycle.mjs` keeps Morpho liquidation targets coming for the running workers. It opens a demo round, waits for the worker's `Liquidate` log, pauses (10 to 15 minutes in the cloud), and opens the next. When the sale pool's discount to the alternative pool passes 3000 bps, `script/morpho-repeg.mjs` buys collateral back to a 1000 bps gap first, so the Sniper still has an arbitrage leg to find. The cycle pauses while the owner or executor wallet holds less than 0.0005 ETH.
 
 ```bash
 node --env-file=.env.flashsquad.local script/demo-cycle.mjs --cycles=3   # omit --cycles to run until stopped
 node --env-file=.env.flashsquad.local script/morpho-repeg.mjs            # dry run: shows the current gap
 ```
 
-Every third round (`--liquidation-only-every=3`) re-pegs the sale pool 200 bps under the alternative pool instead. Then liquidation alone is the better route, and the workers choose it. [Liquidation-only settlement](https://sepolia.basescan.org/tx/0x24bad93bab32b53107bb4e3ce9fb4a67cd311724167cce7535c104bb76899cd9) · [Liquidation-plus-arbitrage settlement](https://sepolia.basescan.org/tx/0xbc2bfc395fb8e498abd4fdadd91bf9ffedbdc57f836fa4a0c32bebd23c3a100e)
+The first round and every third round after it (`--liquidation-only-every=3`) re-peg the sale pool 200 bps above the alternative pool instead. Then liquidation alone is the better route, and the workers choose it. [Liquidation-only settlement](https://sepolia.basescan.org/tx/0x24bad93bab32b53107bb4e3ce9fb4a67cd311724167cce7535c104bb76899cd9) · [Liquidation-plus-arbitrage settlement](https://sepolia.basescan.org/tx/0xbc2bfc395fb8e498abd4fdadd91bf9ffedbdc57f836fa4a0c32bebd23c3a100e)
 
-On Aave, the cloud supervisor runs [`script/aave-round-once.mjs`](script/aave-round-once.mjs) every 10 minutes: it re-pegs the Aave sale pool to the oracle, then funds a borrower and parks it at health factor 1.002. The next real ETH tick down on the Chainlink feed makes it liquidatable, and the Aave worker settles it with no human involved.
+On Aave, the cloud supervisor runs [`script/aave-round-once.mjs`](script/aave-round-once.mjs) every 10 minutes: it re-pegs the Aave sale pool to the oracle, then funds a borrower and parks it at health factor 1.002. A large enough real ETH drop on the Chainlink feed makes it liquidatable, and the Aave worker settles it with no human involved.
 
 One re-peg on Base Sepolia moved the gap from 3052 to 1000 bps: [re-peg swap](https://sepolia.basescan.org/tx/0xab12ed4e0b2a148fa4af967ece5667fa44881cd21d0c4977e454b5a241f13a5d).
 

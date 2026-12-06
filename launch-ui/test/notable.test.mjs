@@ -15,7 +15,7 @@ test("an Aave settlement older than the 40-capture window stays notable, ahead o
   const rows = notableSettlements([...morpho, aave]);
   assert.equal(rows[0].tx_hash, aave.hash);
   assert.equal(rows[0].kind, "real_market");
-  assert.equal(rows[0].title, "Real ETH price move: liquidated with an arbitrage leg");
+  assert.equal(rows[0].title, "Real Aave market: liquidated with an arbitrage leg");
   assert.equal(rows[0].surplus, "0.29 USDC");
 });
 
@@ -24,7 +24,7 @@ test("Morpho keeps only the latest settlement of each route; every Aave one is k
     record(13, "Morpho", 2), record(5, "Aave v3", 1), record(6, "Aave v3", 2)]);
   assert.deepEqual(rows.map((row) => [row.kind, Number(row.ts.slice(17, 19))]),
     [["real_market", 6], ["real_market", 5], ["route_combined", 13], ["route_alone", 12]]);
-  assert.equal(rows[1].title, "Real ETH price move: liquidated");
+  assert.equal(rows[1].title, "Real Aave market: liquidated");
 });
 
 test("the latest cancelled and approved Steward holds are pinned with their tx", () => {

@@ -30,7 +30,7 @@ export function notableSettlements(records, holds = []) {
     route: routeOf(record), surplus: surplusOf(record),
   });
   const rows = newest.filter((record) => realMarket(record.protocol)).slice(0, realMarketLimit).map((record) => settlement(record, "real_market",
-    routeOf(record) === "combined" ? "Real ETH price move: liquidated with an arbitrage leg" : "Real ETH price move: liquidated"));
+    routeOf(record) === "combined" ? "Real Aave market: liquidated with an arbitrage leg" : "Real Aave market: liquidated"));
   const demo = newest.filter((record) => /morpho/i.test(record.protocol ?? ""));
   const latest = (route) => demo.find((record) => routeOf(record) === route);
   const alone = latest("liquidation_only");

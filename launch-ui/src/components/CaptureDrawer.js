@@ -161,7 +161,7 @@ const TrackContributions = ({ proof, explorer }) => {
           </div>}
           {!drawn && !repaid && !donated && !donationPool && !legs &&
             <p className="text-sm text-[var(--ink-2)]">Uniswap execution details unavailable.</p>}
-          <p className="text-sm text-[var(--ink-2)]">Flash accounting funds the liquidation; the surplus is donated to in-range LPs.</p>
+          <p className="text-sm text-[var(--ink-2)]">Flash accounting funds the liquidation; the LP share of the surplus is donated to in-range LPs.</p>
         </TrackCard>
         <TrackCard title="ParticleCS · Bloxchain">
           <div className="grid grid-cols-2 gap-3 font-mono text-xs">
@@ -207,8 +207,8 @@ const Body = ({ c, explorer, onReplay }) => {
     <>
       <Block title="01 · Borrower"><Health hf={c.borrower?.health_factor} />
         <div className="grid grid-cols-2 gap-3 mt-5 font-mono text-xs">
-          <Fact label="Collateral">{quantity(collateral) ?? "Amount unavailable"}</Fact>
-          <Fact label="Debt">{quantity(c.debt) ?? "Amount unavailable"}</Fact>
+          <Fact label="Collateral seized">{quantity(collateral) ?? "Amount unavailable"}</Fact>
+          <Fact label="Debt repaid">{quantity(c.debt) ?? "Amount unavailable"}</Fact>
           <Fact label="Repaid">{quantity(c.liquidation?.repaid) ?? "Amount unavailable"}</Fact>
           <Fact label="Seized">{quantity(seized) ?? "Amount unavailable"}</Fact>
           <Fact label="Liquidation venue">{c.liquidation?.venue}</Fact>
