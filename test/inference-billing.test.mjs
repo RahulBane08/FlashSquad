@@ -90,10 +90,8 @@ test("an unconfirmed payment is never forgotten early, so the same calls are nev
   assert.equal(recoveryStep({ receiptFound: true, nonceUsed: false, missedRuns: 9 }), "settle");
   // Nonce used but no receipt read: the payment may have mined, so it is never forgotten, however long it takes.
   for (const missedRuns of [0, 2, 5, 100]) assert.equal(recoveryStep({ receiptFound: false, nonceUsed: true, missedRuns }), "wait");
-  // Nonce unused: rebroadcast the same bytes; only after six runs are they dead.
-  assert.equal(recoveryStep({ receiptFound: false, nonceUsed: false, missedRuns: 0 }), "rebroadcast");
-  assert.equal(recoveryStep({ receiptFound: false, nonceUsed: false, missedRuns: 4 }), "rebroadcast");
-  assert.equal(recoveryStep({ receiptFound: false, nonceUsed: false, missedRuns: 5 }), "forget");
+  // Nonce unused: rebroadcast the same bytes, forever (it could still mine, so it is never dropped).
+  for (const missedRuns of [0, 5, 100]) assert.equal(recoveryStep({ receiptFound: false, nonceUsed: false, missedRuns }), "rebroadcast");
 });
 
 test("an async usage hook that rejects cannot crash the worker", async () => {

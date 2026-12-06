@@ -76,14 +76,12 @@ export function billFor(owedNumerator, balance) {
 
 export const emptyState = () => ({ offset: 0, ino: null, owed: {}, calls: {}, pending: {} });
 
-// A payment signed by an earlier run, whose receipt we have not seen. Nonce used: it may have mined, so it is never
-// forgotten (that agent's billing waits, logged, until its receipt is read): forgetting a mined payment would bill the
-// same calls twice. Nonce still unused: rebroadcast the same bytes; after six runs they are dead, and forgetting is
-// safe because any new payment takes that same nonce, so at most one of the two can ever mine.
-export function recoveryStep({ receiptFound, nonceUsed, missedRuns }) {
+// A payment signed by an earlier run, whose receipt we have not seen, is never forgotten: it could mine at any moment,
+// and forgetting it would bill the same calls twice. Nonce used: wait for its receipt. Nonce unused: rebroadcast the
+// same bytes. Until it resolves, that agent's bill waits (logged as PAYMENT_UNCONFIRMED); the others still pay.
+export function recoveryStep({ receiptFound, nonceUsed }) {
   if (receiptFound) return "settle";
-  if (nonceUsed) return "wait";
-  return missedRuns + 1 >= 6 ? "forget" : "rebroadcast";
+  return nonceUsed ? "wait" : "rebroadcast";
 }
 
 async function main() {
@@ -133,12 +131,6 @@ async function main() {
       const nonceUsed = !receipt && (await client.getTransactionCount({ address: pending.from, blockTag: "latest" })) > pending.nonce;
       const step = recoveryStep({ receiptFound: Boolean(receipt), nonceUsed, missedRuns: pending.missedRuns ?? 0 });
       if (step === "settle") { settle(pending, receipt); continue; }
-      if (step === "forget") {
-        delete state.pending[pending.agent];
-        save(state);
-        log({ event: "INFERENCE_PAYMENT_DROPPED", agent: pending.agent, tx: pending.hash, nonceUsed });
-        continue;
-      }
       if (step === "rebroadcast") await client.sendRawTransaction({ serializedTransaction: pending.raw }).catch(() => {});
       pending.missedRuns = (pending.missedRuns ?? 0) + 1;
       save(state);

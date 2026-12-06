@@ -2,8 +2,9 @@
 // inference payments) into ETH, so the existing gas top-ups (demo/aave-worker.json "funding") spend ETH the squad
 // earned. Once the treasury holds at least 0.05 USDC it swaps all of it for WETH in our Uniswap v4 sale pool, never
 // paying more than 3% above the Chainlink price, pool fee included (the swap's price limit), then unwraps all its WETH.
-// The worker's gas top-ups send from the same treasury key. They fire only when an agent drops below its low balance,
-// so refuel runs only while every funded agent holds a quarter more than that: no top-up can start while refuel sends.
+// The worker's gas top-ups send from the same treasury key. They fire only when an agent drops below its low balance
+// and the treasury holds more than its reserve, so refuel runs only when no such top-up is near: none can start while
+// refuel sends. Refuel also keeps Risk's gas (for its inference payments) topped up, off the liquidation path.
 // Runs outside the liquidation path, every 30 minutes under the cloud supervisor. Dry run by default; --send swaps.
 import { isqrt, oracleSqrtPriceX96 } from "./aave-edge.mjs";
 
@@ -20,10 +21,19 @@ export function refuelPriceLimit({ wethUsd, usdcUsd, premiumBps = maxPremiumBps,
   return oracle * isqrt((10_000n + room) * 10n ** 20n) / 10n ** 12n;
 }
 
-// Refuel only when no gas top-up is near: every funded agent at least a quarter above its low balance.
-export function topupsQuiet(rules, balances) {
+// Refuel only when no worker gas top-up is near: every funded agent at least a quarter above its low balance, or a
+// treasury at or below the rule's reserve (then the worker sends no top-up at all).
+export function topupsQuiet(rules, balances, treasuryEth) {
   return rules.filter((rule) => rule.asset === "native" && rule.donorRole === "treasury")
-    .every((rule) => 4n * (balances[rule.recipientRole] ?? 0n) >= 5n * BigInt(rule.lowBalance));
+    .every((rule) => treasuryEth <= BigInt(rule.donorFloor) || 4n * (balances[rule.recipientRole] ?? 0n) >= 5n * BigInt(rule.lowBalance));
+}
+
+// Risk's gas for paying its inference bill: refilled to the target when below the low mark, never below the reserve.
+export const riskGas = Object.freeze({ low: 20_000_000_000_000n, target: 50_000_000_000_000n, reserve: 1_000_000_000_000_000n });
+export function riskTopup({ riskEth, treasuryEth }) {
+  if (riskEth >= riskGas.low) return 0n;
+  const amount = riskGas.target - riskEth;
+  return treasuryEth > riskGas.reserve + amount ? amount : 0n;
 }
 
 // The least WETH the swap may return: the oracle amount less the premium. Below it the refuel reports a failure.
@@ -75,43 +85,56 @@ async function main() {
   const rules = config.funding ?? [];
   const recipients = Object.fromEntries(rules.map((rule) => [rule.recipientRole, privateKeyToAccount(keys[rule.recipientRole]).address]));
   const balances = Object.fromEntries(await Promise.all(Object.entries(recipients).map(async ([role, who]) => [role, await client.getBalance({ address: who })])));
-  if (!topupsQuiet(rules, balances)) { console.log(JSON.stringify({ event: "REFUEL", ...report, status: "TOPUP_DUE" })); return; }
-  if (usdcIn < minimumRefuel && wethHeld === 0n) { console.log(JSON.stringify({ event: "REFUEL", ...report, status: "BELOW_MINIMUM" })); return; }
+  if (!topupsQuiet(rules, balances, ethBefore)) { console.log(JSON.stringify({ event: "REFUEL", ...report, status: "TOPUP_DUE" })); return; }
+  const riskAddress = privateKeyToAccount(keys.risk).address;
+  const riskEth = await client.getBalance({ address: riskAddress });
+  const refuel = usdcIn >= minimumRefuel || wethHeld > 0n;
   const [wethUsd, usdcUsd] = await Promise.all([weth, usdc].map((asset) => client.readContract({ address: oracle, abi: oracleAbi, functionName: "getAssetPrice", args: [asset] })));
   const limit = refuelPriceLimit({ wethUsd, usdcUsd, poolFee: pool.fee });
   const floor = minimumWethOut({ usdcIn, wethUsd, usdcUsd });
-  Object.assign(report, { minimumEth: Number(floor) / 1e18 });
-  if (!send) { console.log(JSON.stringify({ event: "REFUEL", ...report, status: "WOULD_SWAP" })); return; }
+  Object.assign(report, { minimumEth: Number(floor) / 1e18, riskEth: Number(riskEth) / 1e18 });
+  if (!send) {
+    console.log(JSON.stringify({ event: "REFUEL", ...report, status: refuel ? "WOULD_SWAP" : "BELOW_MINIMUM",
+      riskTopup: Number(riskTopup({ riskEth, treasuryEth: ethBefore })) / 1e18 }));
+    return;
+  }
 
   // The treasury key also pays gas top-ups from the Aave worker: wait out any transaction of its in flight.
   const idle = async () => {
     const [pending, latest] = await Promise.all(["pending", "latest"].map((blockTag) => client.getTransactionCount({ address, blockTag })));
     assert.equal(pending, latest, "The treasury has a transaction in flight; refuel retries next run");
   };
-  const tx = async (request) => {
-    await idle();
-    const hash = await treasury.writeContract(request);
+  const confirm = async (hash) => {
     const receipt = await client.waitForTransactionReceipt({ hash, timeout: 180_000 });
     assert.equal(receipt.status, "success", hash);
     return hash;
   };
-  // Below the minimum, only WETH left by an interrupted run is unwrapped.
-  let approve = null;
-  let swap = null;
-  if (usdcIn >= minimumRefuel) {
-    approve = await tx({ address: usdc, abi: erc20Abi, functionName: "approve", args: [router, usdcIn] });
-    swap = await tx({ address: router, abi: routerAbi, functionName: "swap", args: [pool,
-      { zeroForOne: false, amountSpecified: -usdcIn, sqrtPriceLimitX96: limit }, { takeClaims: false, settleUsingBurn: false }, "0x"] });
+  const tx = async (request) => { await idle(); return confirm(await treasury.writeContract(request)); };
+  if (refuel) {
+    // Below the minimum, only WETH left by an interrupted run is unwrapped.
+    let approve = null;
+    let swap = null;
+    if (usdcIn >= minimumRefuel) {
+      approve = await tx({ address: usdc, abi: erc20Abi, functionName: "approve", args: [router, usdcIn] });
+      swap = await tx({ address: router, abi: routerAbi, functionName: "swap", args: [pool,
+        { zeroForOne: false, amountSpecified: -usdcIn, sqrtPriceLimitX96: limit }, { takeClaims: false, settleUsingBurn: false }, "0x"] });
+    }
+    const wethAll = await client.readContract({ address: weth, abi: wethAbi, functionName: "balanceOf", args: [address] });
+    const wethOut = wethAll - wethHeld;
+    assert.ok(wethAll > 0n, `Swap ${swap} returned no WETH`);
+    const unwrap = await tx({ address: weth, abi: wethAbi, functionName: "withdraw", args: [wethAll] });
+    const usdcLeft = await client.readContract({ address: usdc, abi: erc20Abi, functionName: "balanceOf", args: [address] });
+    const line = { ts: new Date().toISOString(), usdcIn: String(usdcIn - usdcLeft), ethOut: String(wethOut), approve, swap, unwrap,
+      belowFloor: wethOut < floor };
+    appendFileSync(process.env.FLASHSQUAD_REFUEL_LEDGER ?? `${dir}/refuel-ledger.ndjson`, `${JSON.stringify(line)}\n`);
+    console.log(JSON.stringify({ event: "REFUELED", ...report, usdcSpent: Number(usdcIn - usdcLeft) / 1e6, ethOut: Number(wethOut) / 1e18, swap, unwrap }));
+  } else console.log(JSON.stringify({ event: "REFUEL", ...report, status: "BELOW_MINIMUM" }));
+  const amount = riskTopup({ riskEth, treasuryEth: await client.getBalance({ address }) });
+  if (amount > 0n) {
+    await idle();
+    const hash = await confirm(await treasury.sendTransaction({ to: riskAddress, value: amount }));
+    console.log(JSON.stringify({ event: "RISK_GAS_TOPUP", eth: Number(amount) / 1e18, tx: hash }));
   }
-  const wethAll = await client.readContract({ address: weth, abi: wethAbi, functionName: "balanceOf", args: [address] });
-  const wethOut = wethAll - wethHeld;
-  assert.ok(wethAll > 0n, `Swap ${swap} returned no WETH`);
-  const unwrap = await tx({ address: weth, abi: wethAbi, functionName: "withdraw", args: [wethAll] });
-  const usdcLeft = await client.readContract({ address: usdc, abi: erc20Abi, functionName: "balanceOf", args: [address] });
-  const line = { ts: new Date().toISOString(), usdcIn: String(usdcIn - usdcLeft), ethOut: String(wethOut), approve, swap, unwrap,
-    belowFloor: wethOut < floor };
-  appendFileSync(process.env.FLASHSQUAD_REFUEL_LEDGER ?? `${dir}/refuel-ledger.ndjson`, `${JSON.stringify(line)}\n`);
-  console.log(JSON.stringify({ event: "REFUELED", ...report, usdcSpent: Number(usdcIn - usdcLeft) / 1e6, ethOut: Number(wethOut) / 1e18, swap, unwrap }));
 }
 
 // A failed run is logged and exits cleanly, so the supervisor waits the full interval (no fast restart loop).

@@ -110,7 +110,7 @@ export function riskFacts({ decision, review, mode, winner }) {
   const reasons = { EXPIRED: "the plan's deadline passed before it could be signed" };
   return {
     decision,
-    route: mode === "combined" ? "liquidation plus an arbitrage swap" : "liquidation alone",
+    route: mode === "LIQUIDATION_PLUS_ARB" ? "liquidation plus an arbitrage swap" : "liquidation alone",
     proposedBy: winner === "sniper" ? "the Sniper agent" : winner === "scout" ? "the Scout agent" : "the rules baseline",
     ...(decision === "approved"
       ? { why: "the simulation at the current block left a surplus above the minimum, so I signed it and it settled" }

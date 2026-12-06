@@ -102,8 +102,8 @@ Watches recent settlements and proposes strategy changes (`gpt-oss-120b`). It ca
 
 ## Agents pay their own way
 
-- **Inference.** Every model call by Scout, Sniper and Risk is metered (input and output tokens) and priced at Cloudflare's published Workers AI rates. Every 30 minutes each agent pays its bill in USDC, from its own wallet and its own earnings, to the treasury that runs the model account. Bills under 0.01 USDC carry forward. The Steward earns nothing, so the treasury covers its calls. Code: [`inference-billing.mjs`](script/inference-billing.mjs).
-- **Gas.** The treasury swaps the USDC it earns for ETH in our Uniswap v4 pool, never paying more than 3% above the Chainlink price, and that ETH funds the agents' gas top-ups. First refuel: [swap](https://sepolia.basescan.org/tx/0xb80efb9b0f1961cc05746412ee2cd4124888b295cb3bfec6ff9331651f724bb7). Code: [`treasury-refuel.mjs`](script/treasury-refuel.mjs).
+- **Inference.** Every answered model call by Scout, Sniper and Risk is metered (input and output tokens) and priced at Cloudflare's published Workers AI rates. Every 30 minutes each agent pays its bill from its own wallet, in the USDC it earns on the Aave market, to the treasury that runs the model account. Bills under 0.01 USDC carry forward. The Steward earns nothing, so the treasury covers its calls. Code: [`inference-billing.mjs`](script/inference-billing.mjs).
+- **Gas.** The treasury swaps the USDC it earns for ETH in our Uniswap v4 pool, never paying more than 3% above the Chainlink price, and that ETH funds the agents' gas top-ups (including Risk's, for its inference payments). First refuel: [swap](https://sepolia.basescan.org/tx/0xb80efb9b0f1961cc05746412ee2cd4124888b295cb3bfec6ff9331651f724bb7). Code: [`treasury-refuel.mjs`](script/treasury-refuel.mjs).
 
 ## Steward: review before settle (Bloxchain time-lock)
 

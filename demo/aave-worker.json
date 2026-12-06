@@ -52,15 +52,6 @@
       "targetBalance": "200000000000000",
       "donorFloor": "1000000000000000",
       "maxTransfer": "200000000000000"
-    },
-    {
-      "donorRole": "treasury",
-      "recipientRole": "risk",
-      "asset": "native",
-      "lowBalance": "20000000000000",
-      "targetBalance": "50000000000000",
-      "donorFloor": "1000000000000000",
-      "maxTransfer": "50000000000000"
     }
   ],
   "telemetry": {

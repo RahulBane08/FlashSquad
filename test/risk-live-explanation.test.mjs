@@ -17,11 +17,11 @@ test("Risk's live explanation keeps a plain sentence and drops anything with num
 });
 
 test("the facts Risk explains are words, never raw numbers", () => {
-  const approved = riskFacts({ decision: "approved", review: { status: "SIMULATED", netSurplus: 123n }, mode: "combined", winner: "sniper" });
+  const approved = riskFacts({ decision: "approved", review: { status: "SIMULATED", netSurplus: 123n }, mode: "LIQUIDATION_PLUS_ARB", winner: "sniper" });
   assert.equal(approved.route, "liquidation plus an arbitrage swap");
   assert.equal(approved.proposedBy, "the Sniper agent");
   assert.match(approved.why, /signed it and it settled/);
-  const expired = riskFacts({ decision: "rejected", review: { status: "REJECTED", reason: "EXPIRED" }, mode: "liquidation_only", winner: "baseline" });
+  const expired = riskFacts({ decision: "rejected", review: { status: "REJECTED", reason: "EXPIRED" }, mode: "LIQUIDATION_ALONE", winner: "baseline" });
   assert.equal(expired.route, "liquidation alone");
   assert.match(expired.why, /deadline passed/);
   assert.ok(!/\d/.test(JSON.stringify([approved, expired])));
