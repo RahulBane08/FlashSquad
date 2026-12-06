@@ -122,7 +122,9 @@ export function parseTelemetry(lines, now = Date.now()) {
     }
     const sorted = [...events.values()].sort((a, b) => b.ts.localeCompare(a.ts));
     const lastScan = sorted.find(({ kind }) => scanKinds.has(kind)) ?? null;
-    const activity = sorted.slice(0, 40);
+    // Scans arrive every few seconds: cap them, so found, approved and Steward events are not pushed out within minutes.
+    const activity = [...sorted.filter(({ kind }) => scanKinds.has(kind)).slice(0, 10),
+      ...sorted.filter(({ kind }) => !scanKinds.has(kind)).slice(0, 30)].sort((a, b) => b.ts.localeCompare(a.ts));
     const captures = new Map();
     for (const record of capturesByOpportunity.values()) keepNewest(captures, record.transaction, record);
     return { activity, last_scan: lastScan,

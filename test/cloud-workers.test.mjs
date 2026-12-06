@@ -107,3 +107,13 @@ test("the desk shows a Steward rejection with its transaction", async () => {
   assert.equal(result.activity[0].transaction, tx(8));
   assert.equal(result.activity[0].message, "Morpho · The chain rejected the Steward's change.");
 });
+
+test("a Steward event stays on the desk after many newer scans", async () => {
+  const now = Date.now();
+  const steward = stewardLine(JSON.stringify({ ts: new Date(now - 3_600_000).toISOString(), outcome: "REJECTED", hash: tx(9) }));
+  const scans = Array.from({ length: 200 }, (_, i) => scan(new Date(now - 3_000_000 + i * 10_000).toISOString()));
+  const result = await fetchTelemetry("u", now, { fetchImpl: serve({ version: 1, lines: [steward, ...scans] }) });
+  assert.ok(result.activity.some(({ agent }) => agent === "steward"));
+  assert.ok(result.activity.filter(({ kind }) => kind === "scan").length <= 10);
+  assert.equal(result.last_scan.ts, new Date(now - 3_000_000 + 199 * 10_000).toISOString());
+});

@@ -327,8 +327,9 @@ test("keeps the last scan even when forty newer events fill the activity list", 
     ts: new Date(base + 1_000 + index).toISOString() }));
   const path = await telemetryFile(t, [scan, ...newer]);
   const telemetry = await readTelemetry(path, base + 60_000);
-  assert.equal(telemetry.activity.length, 40);
-  assert.ok(!telemetry.activity.some(({ kind }) => kind === "no_opportunity"));
+  // Scans and other events are capped separately (10 and 30), so newer approvals no longer push the scan out.
+  assert.equal(telemetry.activity.filter(({ kind }) => kind === "approved").length, 30);
+  assert.equal(telemetry.activity.filter(({ kind }) => kind === "no_opportunity").length, 1);
   assert.equal(telemetry.last_scan?.kind, "no_opportunity");
   assert.equal(telemetry.last_scan?.ts, timestamp);
 });
