@@ -89,7 +89,7 @@ async function main() {
   const { privateKeyToAccount } = await import("viem/accounts");
   const { baseSepolia } = await import("viem/chains");
   const { cappedTransport } = await import("./fee-cap.mjs");
-  const { fsyncSync, writeSync } = await import("node:fs");
+  const { fsyncSync, unlinkSync, writeSync } = await import("node:fs");
   const send = process.argv.includes("--send");
   const dir = `${homedir()}/.flashsquad`;
   const stateFile = process.env.FLASHSQUAD_INFERENCE_BILLING_STATE ?? `${dir}/inference-billing.json`;
@@ -108,6 +108,21 @@ async function main() {
     try { fsyncSync(folder); } finally { closeSync(folder); }
   };
   const log = (value) => console.log(JSON.stringify(value));
+  // One billing run at a time (a manual run beside the supervisor's would read the same debt and pay it twice).
+  if (send) {
+    const lock = `${stateFile}.lock`;
+    const take = () => { const fd = openSync(lock, "wx", 0o600); writeSync(fd, String(process.pid)); closeSync(fd); };
+    try { take(); } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      const holder = Number(readFileSync(lock, "utf8"));
+      let alive = false;
+      try { process.kill(holder, 0); alive = true; } catch {}
+      if (alive) { log({ event: "INFERENCE_BILLING", status: "ANOTHER_RUN", pid: holder }); return; }
+      unlinkSync(lock);
+      take();
+    }
+    process.on("exit", () => { try { unlinkSync(lock); } catch {} });
+  }
   const loaded = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : {};
   let state = { ...emptyState(), ...loaded, pending: loaded.pending && typeof loaded.pending === "object" ? loaded.pending : {} };
 

@@ -25,6 +25,9 @@ test("the facts Risk explains are words, never raw numbers", () => {
   assert.equal(expired.route, "liquidation alone");
   assert.match(expired.why, /deadline passed/);
   assert.ok(!/\d/.test(JSON.stringify([approved, expired])));
+  // Recovered settlements carry no route: none is claimed.
+  const recovered = riskFacts({ decision: "approved" });
+  assert.ok(!("route" in recovered) && !("proposedBy" in recovered));
 });
 
 test("a risk_explained line is written by the worker and shown on the desk; a summary on any other kind is refused", () => {

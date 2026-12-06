@@ -57,8 +57,8 @@ export const Hero = ({ desk, replay, sourceStatus }) => {
           className="mt-8 max-w-xl text-base md:text-lg text-[var(--ink-2)] leading-relaxed"
         >
           Five agents hunt for risky loans around the clock, liquidate them in one atomic transaction, and share the profit
-          with Uniswap v4 LPs, each liquidating agent earning its cut on chain. AI agents propose, simulations decide, and a human
-          approves strategy changes.
+          with Uniswap v4 LPs, each liquidating agent earning its cut on chain. Scout, Sniper and Risk pay for their own inference from
+          those earnings. AI agents propose, simulations decide, and a human approves strategy changes.
         </motion.p>
         <div className="mt-14 md:mt-20">
           {sourceStatus}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { oracleSqrtPriceX96 } from "../script/aave-edge.mjs";
-import { maxPremiumBps, minimumRefuel, minimumWethOut, refuelPriceLimit, riskGas, riskTopup, topupsQuiet } from "../script/treasury-refuel.mjs";
+import { maxPremiumBps, minimumRefuel, minimumWethOut, refuelPriceLimit, riskGas, riskTopup, topupGasMargin, topupsQuiet } from "../script/treasury-refuel.mjs";
 
 // Aave oracle prices are 8-decimal USD: ETH $1406.02, USDC $1.00.
 const wethUsd = 140_602_000_000n;
@@ -32,17 +32,19 @@ test("the pool fee comes out of the 3% premium", () => {
   assert.throws(() => refuelPriceLimit({ wethUsd, usdcUsd, poolFee: 30_000 }), /exceeds/);
 });
 
-test("refuel waits while a worker gas top-up is near, unless the treasury is at its reserve (then none can fire)", () => {
-  const rules = [
-    { donorRole: "treasury", recipientRole: "executor", asset: "native", lowBalance: "200", donorFloor: "1000" },
-    { donorRole: "treasury", recipientRole: "scout", asset: "native", lowBalance: "40", donorFloor: "1000" },
-  ];
-  assert.equal(topupsQuiet(rules, { executor: 250n, scout: 50n }, 5000n), true); // exactly a quarter above
-  assert.equal(topupsQuiet(rules, { executor: 249n, scout: 500n }, 5000n), false);
-  assert.equal(topupsQuiet(rules, { executor: 900n }, 5000n), false); // unknown balance counts as empty
-  assert.equal(topupsQuiet(rules, { executor: 0n, scout: 0n }, 1000n), true); // treasury at reserve: no top-up can fire
-  assert.equal(topupsQuiet(rules, { executor: 0n, scout: 0n }, 1001n), false);
-  assert.equal(topupsQuiet([{ donorRole: "scout", recipientRole: "risk", asset: "native", lowBalance: "9", donorFloor: "0" }], {}, 0n), true);
+test("refuel waits while a worker gas top-up is near, unless the treasury cannot afford it (then none can fire)", () => {
+  const rule = (recipientRole, lowBalance) => ({ donorRole: "treasury", recipientRole, asset: "native", lowBalance, targetBalance: "1000", maxTransfer: "400", donorFloor: "1000" });
+  const rules = [rule("executor", "200"), rule("scout", "40")];
+  const rich = 10n ** 18n;
+  assert.equal(topupsQuiet(rules, { executor: 250n, scout: 50n }, rich), true); // exactly a quarter above
+  assert.equal(topupsQuiet(rules, { executor: 249n, scout: 500n }, rich), false);
+  assert.equal(topupsQuiet(rules, { executor: 900n }, rich), false); // unknown balance counts as empty
+  // Executor empty: the worker would send min(target, maxTransfer) = 400 plus gas above the 1000 reserve.
+  const edge = 1000n + 400n + topupGasMargin;
+  const scoutOk = { scout: 500n };
+  assert.equal(topupsQuiet(rules, { executor: 0n, ...scoutOk }, edge), true); // reserve + 1 wei case: worker cannot pay
+  assert.equal(topupsQuiet(rules, { executor: 0n, ...scoutOk }, edge + 1n), false);
+  assert.equal(topupsQuiet([{ donorRole: "scout", recipientRole: "risk", asset: "native", lowBalance: "9" }], {}, 0n), true);
 });
 
 test("Risk's gas is refilled to target below the low mark, never dipping the treasury below its reserve", () => {

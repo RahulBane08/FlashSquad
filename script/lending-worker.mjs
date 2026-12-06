@@ -241,6 +241,9 @@ async function tick() {
     const settled = recoveredEvent({ id: pending.id, outcome, marketOf });
     if (settled) {
       telemetry.emit(settled);
+      // A settlement confirmed on a later tick (the usual path): Risk explains it here. The outbox keeps neither the route
+      // nor the winner, so neither is claimed.
+      if (settled.kind === "approved" && settled.opportunity) explainRisk(settled.opportunity, { decision: "approved" });
       if (settled.kind === "approved" && settled.transaction) {
         telemetry.settleCapture({ opportunity: settled.opportunity, transaction: settled.transaction });
       }

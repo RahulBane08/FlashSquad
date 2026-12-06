@@ -22,10 +22,15 @@ export function refuelPriceLimit({ wethUsd, usdcUsd, premiumBps = maxPremiumBps,
 }
 
 // Refuel only when no worker gas top-up is near: every funded agent at least a quarter above its low balance, or a
-// treasury at or below the rule's reserve (then the worker sends no top-up at all).
+// treasury too close to the rule's reserve to send that top-up and its gas (then the worker cannot send it at all).
+export const topupGasMargin = 10_000_000_000_000n; // 0.00001 ETH, far above one Base Sepolia transfer's gas
 export function topupsQuiet(rules, balances, treasuryEth) {
-  return rules.filter((rule) => rule.asset === "native" && rule.donorRole === "treasury")
-    .every((rule) => treasuryEth <= BigInt(rule.donorFloor) || 4n * (balances[rule.recipientRole] ?? 0n) >= 5n * BigInt(rule.lowBalance));
+  return rules.filter((rule) => rule.asset === "native" && rule.donorRole === "treasury").every((rule) => {
+    const balance = balances[rule.recipientRole] ?? 0n;
+    if (4n * balance >= 5n * BigInt(rule.lowBalance)) return true;
+    const need = BigInt(rule.targetBalance) - balance < BigInt(rule.maxTransfer) ? BigInt(rule.targetBalance) - balance : BigInt(rule.maxTransfer);
+    return treasuryEth <= BigInt(rule.donorFloor) + need + topupGasMargin;
+  });
 }
 
 // Risk's gas for paying its inference bill: refilled to the target when below the low mark, never below the reserve.
