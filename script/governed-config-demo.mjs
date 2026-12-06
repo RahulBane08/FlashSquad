@@ -61,7 +61,7 @@ async function simulateRejection(client, request, blockNumber) {
   assert.fail("Scout call unexpectedly succeeded");
 }
 
-async function assertOutboxClear(filename) {
+export async function assertOutboxClear(filename) {
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(filename, { readOnly: true });
   try {

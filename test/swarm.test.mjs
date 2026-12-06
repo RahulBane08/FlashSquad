@@ -73,6 +73,26 @@ test("Scout maps model indexes to borrowers and rejects sizes outside the menu",
   assert.equal(await scout({ binding, positions }), null);
 });
 
+test("a gpt-oss call uses the Responses format; the default model call is unchanged", async () => {
+  const sent = [];
+  const ai = createWorkersAi(env, async (url, options) => {
+    sent.push({ url, body: JSON.parse(options.body) });
+    if (url.endsWith("gpt-oss-120b")) {
+      return Response.json({ success: true, result: { output: [{ type: "reasoning", content: [{ text: "thinking" }] },
+        { type: "message", content: [{ type: "output_text", text: '{"action":"none",' }, { type: "output_text", text: '"reason":"ok"}' }] }],
+        usage: { output_tokens: 31 } } });
+    }
+    return reply({ routeId: "direct" });
+  });
+  const schema = { type: "object" };
+  assert.deepEqual(await ai({ system: "S", user: { a: 1 }, schema, maxTokens: 9, model: "@cf/openai/gpt-oss-120b" }), { result: { action: "none", reason: "ok" }, outputTokens: 31 });
+  assert.deepEqual(sent[0].body, { input: [{ role: "system", content: 'S Reply with one JSON object matching this schema: {"type":"object"}' },
+    { role: "user", content: '{"a":1}' }], reasoning: { effort: "low" }, max_output_tokens: 9 });
+  assert.deepEqual(await ai({ system: "S", user: { a: 1 }, schema, maxTokens: 9 }), { result: { routeId: "direct" }, outputTokens: 9 });
+  assert.match(sent[1].url, /llama-3.3-70b-instruct-fp8-fast$/);
+  assert.deepEqual(Object.keys(sent[1].body), ["messages", "max_tokens", "temperature", "stream", "response_format"]);
+});
+
 test("Scout and Sniper share one daily model cap", async () => {
   let requested = 0;
   const ai = createWorkersAi({ ...env, FLASHSQUAD_SCOUT_AI_DAILY_CALLS: "2" }, async (_, options) => {

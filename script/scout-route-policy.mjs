@@ -12,18 +12,26 @@ export function createWorkersAi(env = process.env, fetchModel = fetch, now = Dat
   let day;
   let used = 0;
 
-  return async ({ system, user, schema, maxTokens }) => {
+  // gpt-oss models take the Responses format (input/output) and get the schema in the instructions; every other model
+  // keeps the chat format with a JSON-schema response. Scout and Sniper use the default model.
+  return async ({ system, user, schema, maxTokens, timeoutMs = 6_000, model: chosen = model }) => {
+    const responses = chosen.startsWith("@cf/openai/gpt-oss");
     const today = Math.floor(now() / 86_400_000);
     if (today !== day) [day, used] = [today, 0];
     if (used >= dailyCalls) return null;
     used++;
     try {
       const response = await fetchModel(
-        `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${model}`,
+        `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${chosen}`,
         {
           method: "POST",
           headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
+          body: JSON.stringify(responses ? {
+            input: [{ role: "system", content: `${system} Reply with one JSON object matching this schema: ${JSON.stringify(schema)}` },
+              { role: "user", content: JSON.stringify(user) }],
+            reasoning: { effort: "low" },
+            max_output_tokens: maxTokens,
+          } : {
             messages: [{ role: "system", content: system }, { role: "user", content: JSON.stringify(user) }],
             max_tokens: maxTokens,
             temperature: 0,
@@ -31,15 +39,17 @@ export function createWorkersAi(env = process.env, fetchModel = fetch, now = Dat
             response_format: { type: "json_schema", json_schema: schema },
           }),
           redirect: "error",
-          signal: AbortSignal.timeout(6_000),
+          signal: AbortSignal.timeout(timeoutMs),
         },
       );
       if (!response.ok) return null;
       const body = await response.json();
-      const content = body.result?.response;
+      const content = responses
+        ? (body.result?.output ?? []).filter((item) => item?.type === "message").flatMap((item) => item.content ?? []).map((part) => part?.text ?? "").join("")
+        : body.result?.response;
       const result = typeof content === "string" ? JSON.parse(content) : content;
       if (body.success !== true || !result || typeof result !== "object") return null;
-      const tokens = body.result?.usage?.completion_tokens;
+      const tokens = responses ? body.result?.usage?.output_tokens : body.result?.usage?.completion_tokens;
       return { result, ...(Number.isSafeInteger(tokens) && tokens >= 0 ? { outputTokens: tokens } : {}) };
     } catch {
       return null;
