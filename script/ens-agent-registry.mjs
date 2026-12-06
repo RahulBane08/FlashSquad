@@ -3,6 +3,7 @@
 // agent-registration[<ERC-7930 registry address>][<agentId>] = "1" on the agent's name. A client verifies the link by
 // reading that record and the registry entry. Registered ids are kept in ~/.flashsquad/agent-registry-state.json.
 // Usage (owner key, Ethereum Sepolia): node script/ens-agent-registry.mjs [--send]   (dry run by default)
+import { agentRoles } from "./ens-directory.mjs";
 import { encodeEntry } from "./ens-payment-preference.mjs";
 import { toHex } from "viem";
 
@@ -14,6 +15,27 @@ export function registrationKey({ chainId, address }, agentId) {
   if (!/^\d+$/.test(id)) throw new Error("agentId must be a decimal integer");
   return `agent-registration[${toHex(encodeEntry({ chainId, token: address }))}][${id}]`;
 }
+
+// The ERC-8004 registration file, stored fully on chain as a base64 data: URI. It names the agent's ENS name back, so
+// the link verifies from either side: ENS record -> registry entry, and registry entry -> ENS name.
+export function registrationFile(role, agentId, { chainId, address } = registry) {
+  return {
+    type: "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
+    name: `${role}.flashsquad.eth`,
+    description: `FlashSquad ${role} agent. ${agentRoles[role]}`,
+    image: "",
+    services: [
+      { name: "ENS", endpoint: `${role}.flashsquad.eth`, version: "v1" },
+      { name: "web", endpoint: "https://flashsquad.vercel.app/" },
+    ],
+    x402Support: false,
+    active: true,
+    registrations: [{ agentId: Number(agentId), agentRegistry: `eip155:${chainId}:${address}` }],
+  };
+}
+
+export const registrationURI = (role, agentId) =>
+  `data:application/json;base64,${Buffer.from(JSON.stringify(registrationFile(role, agentId))).toString("base64")}`;
 
 async function main() {
   const assert = (await import("node:assert/strict")).default;
@@ -28,6 +50,7 @@ async function main() {
   const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : {};
   const client = createPublicClient({ chain: sepolia, transport: http(rpc, { timeout: 20_000 }) });
   const registryAbi = parseAbi(["function register(string agentURI) returns (uint256)", "function ownerOf(uint256) view returns (address)",
+    "function tokenURI(uint256) view returns (string)", "function setAgentURI(uint256 agentId, string newURI)",
     "event Transfer(address indexed from, address indexed to, uint256 indexed tokenId)"]);
   const resolverAbi = parseAbi(["function setText(bytes name,string key,string value)", "function multicall(bytes[] data) returns(bytes[])"]);
   const keys = JSON.parse(readFileSync(process.env.FLASHSQUAD_TEST_KEY_FILE, "utf8"));
@@ -71,11 +94,23 @@ async function main() {
     assert.equal((await client.waitForTransactionReceipt({ hash, timeout: 180_000 })).status, "success", hash);
     report.ensTx = hash;
   }
+  // Point each registry entry at its on-chain registration file (earlier entries pointed at the README).
+  for (const role of roles) {
+    if (!state[role]) continue;
+    const uri = registrationURI(role, state[role].agentId);
+    if (send && (await client.readContract({ address: registry.address, abi: registryAbi, functionName: "tokenURI", args: [BigInt(state[role].agentId)] })) !== uri) {
+      await idle();
+      const hash = await wallet.writeContract({ address: registry.address, abi: registryAbi, functionName: "setAgentURI", args: [BigInt(state[role].agentId), uri] });
+      assert.equal((await client.waitForTransactionReceipt({ hash, timeout: 180_000 })).status, "success", hash);
+      report.roles[role].uriTx = hash;
+    }
+  }
   // Verify both halves of the link: the registry entry exists, and the name's record points at it.
   for (const role of roles) {
     if (!state[role]) continue;
     const holder = await client.readContract({ address: registry.address, abi: registryAbi, functionName: "ownerOf", args: [BigInt(state[role].agentId)] });
-    report.roles[role].verified = getAddress(holder) === owner.address
+    const uri = await client.readContract({ address: registry.address, abi: registryAbi, functionName: "tokenURI", args: [BigInt(state[role].agentId)] });
+    report.roles[role].verified = getAddress(holder) === owner.address && uri === registrationURI(role, state[role].agentId)
       && (await client.getEnsText({ name: names[role], key: registrationKey(registry, state[role].agentId) })) === "1";
   }
   console.log(JSON.stringify(report, null, 2));
