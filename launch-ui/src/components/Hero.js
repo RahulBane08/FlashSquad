@@ -33,7 +33,7 @@ export const Hero = ({ desk, replay, sourceStatus }) => {
       <div className="absolute inset-0 grid-bg opacity-[0.35] [mask-image:radial-gradient(ellipse_at_30%_20%,black,transparent_70%)]" />
       <div
         className="absolute right-0 top-0 h-[78vh] md:h-[92vh] w-full md:w-[46vw] overflow-hidden opacity-40 md:opacity-100"
-        style={{ clipPath: "polygon(2% 0, 100% 0, 100% 100%, 0 100%)" }}
+        style={{ clipPath: "polygon(2% 0, 100% 0, 100% 100%, 0 100%)", right: "3rem" }}
       >
         <motion.img
           src="/img/settlement-flow.jpg"
