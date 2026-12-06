@@ -2,9 +2,11 @@ import { fileURLToPath } from "node:url";
 import { createBaseSource, createEnsReader, executor, firstBlock } from "./base-source.mjs";
 import { createDeskCache } from "./index-cache.mjs";
 import { createServerlessDesk } from "./serverless-desk.mjs";
+import { fetchTelemetry } from "./telemetry.mjs";
 
 // One desk per warm instance. The bundled index (refreshed before each deploy) seeds it; progress is kept in /tmp,
-// the only writable path. No worker telemetry: the workers run elsewhere, so the desk reports it as unavailable.
+// the only writable path. Worker telemetry comes from the cloud workers' feed (FLASHSQUAD_UI_TELEMETRY_URL); without
+// it the desk reports worker telemetry as unavailable.
 const startBlock = BigInt(process.env.FLASHSQUAD_UI_FIRST_BLOCK ?? firstBlock);
 export const desk = createServerlessDesk({
   cache: createDeskCache({
@@ -14,5 +16,6 @@ export const desk = createServerlessDesk({
     seedPath: fileURLToPath(new URL("../state/base-sepolia-v3.json", import.meta.url)),
     statePath: "/tmp/flashsquad-desk/base-sepolia-v3.json",
     chunkBudget: 12,
+    telemetryReader: process.env.FLASHSQUAD_UI_TELEMETRY_URL ? () => fetchTelemetry(process.env.FLASHSQUAD_UI_TELEMETRY_URL) : undefined,
   }),
 });

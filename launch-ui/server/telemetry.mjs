@@ -45,9 +45,11 @@ function keepNewest(records, key, record) {
   if (!previous || record.ts > previous.ts) records.set(key, record);
 }
 
+const empty = () => ({ activity: [], last_scan: null, updated_at: null, captures: {} });
+
 // The feed accepts explicitly exported telemetry. Worker stdout and signer material are outside this format.
 export async function readTelemetry(path, now = Date.now()) {
-  if (!path) return { activity: [], last_scan: null, updated_at: null, captures: {} };
+  if (!path) return empty();
   const file = await open(path, "r");
   try {
     const { size } = await file.stat();
@@ -56,6 +58,31 @@ export async function readTelemetry(path, now = Date.now()) {
     const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
     const lines = bytes.subarray(0, bytesRead).toString("utf8").split("\n");
     if (offset) lines.shift();
+    return parseTelemetry(lines, now);
+  } finally {
+    await file.close();
+  }
+}
+
+const feedBytes = 1024 * 1024;
+const feedLines = 6000;
+// The cloud workers' feed (script/worker-feed.mjs): { version: 1, lines: [...] }, oldest first. Every line goes through
+// the same strict rules as the local file; the request has a timeout and a size cap.
+export async function fetchTelemetry(url, now = Date.now(), { fetchImpl = fetch, timeoutMs = 5_000 } = {}) {
+  if (!url) return empty();
+  const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/json" }, redirect: "error" });
+  if (!response.ok) throw new Error(`Worker feed answered ${response.status}`);
+  const text = await response.text();
+  if (Buffer.byteLength(text) > feedBytes) throw new Error("Worker feed is too large");
+  const body = JSON.parse(text);
+  if (body?.version !== 1 || !Array.isArray(body.lines) || body.lines.length > feedLines
+    || !body.lines.every((line) => typeof line === "string")) throw new Error("Worker feed has an unknown format");
+  return parseTelemetry(body.lines, now);
+}
+
+// lines: oldest first, as in the file.
+export function parseTelemetry(lines, now = Date.now()) {
+  {
     const events = new Map();
     const capturesByOpportunity = new Map();
     let updatedAt = null;
@@ -73,7 +100,8 @@ export async function readTelemetry(path, now = Date.now()) {
         if (!validCapture(item.capture) || (Object.hasOwn(item, "transaction") && !transaction)) continue;
       } else if (!Object.hasOwn(messages, item.kind) || Object.hasOwn(item, "capture")) continue;
       const time = typeof item.ts === "string" && Date.parse(item.ts);
-      if (!time || time > now + 5_000 || time < now - 86_400_000) continue;
+      // A capture describes a settlement that stays on the desk, so it keeps its detail at any age; activity is 24 h.
+      if (!time || time > now + 5_000 || (!isCapture && time < now - 86_400_000)) continue;
       const ts = new Date(time).toISOString();
       if (!updatedAt || ts > updatedAt) updatedAt = ts;
       if (isCapture) {
@@ -95,7 +123,5 @@ export async function readTelemetry(path, now = Date.now()) {
     for (const record of capturesByOpportunity.values()) keepNewest(captures, record.transaction, record);
     return { activity, last_scan: lastScan,
       updated_at: updatedAt, captures: Object.fromEntries(captures) };
-  } finally {
-    await file.close();
   }
 }
