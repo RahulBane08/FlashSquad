@@ -3,7 +3,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildFeed, createCaptureStore } from "../script/worker-feed.mjs";
+import { buildFeed, createCaptureStore, stewardLine } from "../script/worker-feed.mjs";
 import { checkCloudKeys, children, nextDelay, redact } from "../script/cloud-supervisor.mjs";
 import { fetchTelemetry } from "../launch-ui/server/telemetry.mjs";
 
@@ -85,4 +85,25 @@ test("the cloud key file must not hold the recovery key", async () => {
   await writeFile(join(dir, "bad.json"), JSON.stringify({ ...roles, recovery: key }));
   assert.doesNotThrow(() => checkCloudKeys(join(dir, "ok.json")));
   assert.throws(() => checkCloudKeys(join(dir, "bad.json")), /recovery/);
+});
+
+test("Steward outcomes become fixed feed lines without the model's text", () => {
+  const ts = new Date().toISOString();
+  const rejected = JSON.parse(stewardLine(JSON.stringify({ ts, mode: "sent", outcome: "REJECTED", hash: tx(5), reason: "raise agents", error: "SignerNotAuthorized" })));
+  assert.deepEqual(rejected, { chainId: 84532, market: "Morpho", kind: "steward_rejected", ts, transaction: tx(5) });
+  assert.equal(JSON.parse(stewardLine(JSON.stringify({ ts, outcome: "ALLOWED", hash: tx(6) }))).kind, "steward_allowed");
+  const held = JSON.parse(stewardLine(JSON.stringify({ ts, outcome: "HELD_LOCALLY", error: "needs an operator" })));
+  assert.deepEqual(held, { chainId: 84532, market: "Morpho", kind: "steward_held", ts });
+  assert.equal(JSON.parse(stewardLine(JSON.stringify({ ts, mode: "dry-run", simulated: "REJECTED" }))).kind, "steward_proposed");
+  for (const outcome of ["SENT", "NONE", "INVALID"]) assert.equal(stewardLine(JSON.stringify({ ts, mode: "sent", outcome, hash: tx(7) })), null);
+});
+
+test("the desk shows a Steward rejection with its transaction", async () => {
+  const now = Date.now();
+  const line = stewardLine(JSON.stringify({ ts: new Date(now).toISOString(), outcome: "REJECTED", hash: tx(8) }));
+  const result = await fetchTelemetry("u", now, { fetchImpl: serve({ version: 1, lines: [line] }) });
+  assert.equal(result.activity.length, 1);
+  assert.equal(result.activity[0].agent, "steward");
+  assert.equal(result.activity[0].transaction, tx(8));
+  assert.equal(result.activity[0].message, "Morpho · The chain rejected the Steward's change.");
 });

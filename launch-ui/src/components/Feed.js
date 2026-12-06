@@ -4,7 +4,7 @@ import { ArrowUpRight } from "lucide-react";
 import { captureLabel, AGENT_COLOR, clock, day } from "../lib/api";
 import { Reveal, SectionHead } from "./Primitives";
 
-const FILTERS = ["all", "scout", "sniper", "risk", "executor", "split"];
+const FILTERS = ["all", "scout", "sniper", "risk", "executor", "steward", "split"];
 
 const Roster = ({ agents }) => (
   <div className="space-y-px bg-[var(--line)] border border-[var(--line)]" data-testid="agent-roster">
@@ -30,7 +30,7 @@ const Row = ({ e, onOpen }) => (
   >
     <span className="font-mono text-xs text-[var(--ink-2)] pt-0.5">{clock(e.ts)}</span>
     <span className="label pt-0.5 sm:order-none" style={{ color: AGENT_COLOR[e.agent] }}>{e.agent}</span>
-    <span className={`col-span-2 sm:col-span-1 text-sm leading-snug ${e.kind === "reverted" || e.kind === "rejected" ? "text-rose-200" : ""} ${e.kind === "no_opportunity" ? "text-[var(--ink-2)]" : ""}`}>
+    <span className={`col-span-2 sm:col-span-1 text-sm leading-snug ${e.kind === "reverted" || e.kind === "rejected" || e.kind === "steward_rejected" ? "text-rose-200" : ""} ${e.kind === "no_opportunity" ? "text-[var(--ink-2)]" : ""}`}>
       {e.message}
     </span>
     <span className="col-span-2 sm:col-span-1 flex items-center gap-2 sm:justify-end">
@@ -42,6 +42,17 @@ const Row = ({ e, onOpen }) => (
         >
           {captureLabel(e.capture_id)} <ArrowUpRight size={13} />
         </button>
+      )}
+      {e.tx_hash && (
+        <a
+          href={`https://sepolia.basescan.org/tx/${e.tx_hash}`}
+          target="_blank"
+          rel="noreferrer"
+          data-testid={`feed-tx-${e.tx_hash}`}
+          className="font-mono text-xs text-[var(--ink)] inline-flex items-center gap-1 hover:text-[var(--ignite)] transition-colors"
+        >
+          {e.tx_hash.slice(0, 10)} <ArrowUpRight size={13} />
+        </a>
       )}
     </span>
   </motion.li>

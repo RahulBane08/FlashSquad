@@ -154,6 +154,7 @@ export function buildDeskSnapshot(records, balances, telemetry, checkpoint) {
   const idsByHash = new Map(captures.map((capture) => [capture.executor.tx_hash, capture.id]));
   const workerActivity = telemetry.activity.map(({ transaction, ...item }) => ({
     ...item, ...(idsByHash.has(transaction) && { capture_id: idsByHash.get(transaction) }),
+    ...(item.agent === "steward" && transaction && { tx_hash: transaction }),
   }));
   const activity = [...captures.flatMap((capture) => capture.timeline), ...workerActivity]
     .sort((a, b) => b.ts.localeCompare(a.ts)).slice(0, 60);

@@ -45,6 +45,7 @@ export const AGENT_COLOR = {
   sniper: "var(--sniper)",
   risk: "var(--risk)",
   executor: "var(--executor)",
+  steward: "var(--steward)",
   split: "var(--ignite)",
 };
 

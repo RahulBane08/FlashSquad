@@ -74,10 +74,25 @@ export function createCaptureStore({ path = capturePath, seed = seedPath, limit 
   };
 }
 
-export async function buildFeed(store, { telemetry = telemetryPath, steward = process.env.FLASHSQUAD_STEWARD_FEED ?? null } = {}) {
+// The Steward's history (steward.ndjson) as strict feed lines: a fixed kind per final outcome and the tx hash, nothing
+// else. The model's free text (reason, requests, errors) never reaches the desk.
+const stewardKinds = { REJECTED: "steward_rejected", ALLOWED: "steward_allowed", HELD_LOCALLY: "steward_held" };
+export function stewardLine(line) {
+  let entry;
+  try { entry = JSON.parse(line); } catch { return null; }
+  if (typeof entry?.ts !== "string" || Number.isNaN(Date.parse(entry.ts))) return null;
+  const kind = stewardKinds[entry.outcome] ?? (entry.mode === "dry-run" && entry.simulated ? "steward_proposed" : null);
+  if (!kind) return null;
+  const transaction = typeof entry.hash === "string" && hash.test(entry.hash) ? entry.hash.toLowerCase() : undefined;
+  return JSON.stringify({ chainId: 84532, market: "Morpho", kind, ts: new Date(Date.parse(entry.ts)).toISOString(),
+    ...(transaction && kind !== "steward_held" ? { transaction } : {}) });
+}
+
+export async function buildFeed(store, { telemetry = telemetryPath,
+  steward = process.env.FLASHSQUAD_STEWARD_LOG ?? `${base}/steward.ndjson` } = {}) {
   const recent = [...await readTail(`${telemetry}.1`, tailBytes / 2), ...await readTail(telemetry)];
   await store.ingest(recent);
-  const stewardLines = steward ? await readTail(steward, 32 * 1024) : [];
+  const stewardLines = steward ? (await readTail(steward, 32 * 1024)).map(stewardLine).filter(Boolean) : [];
   // Captures first (oldest to newest), then the recent stream; the desk keeps the newest record per key.
   return { version: 1, lines: [...store.lines(), ...stewardLines, ...recent.filter((line) => !captureKey(line))] };
 }

@@ -10,6 +10,10 @@ const messages = {
   model_skipped: ["sniper", "No model route was used for this scan."],
   rejected: ["risk", "The candidate failed a risk check."],
   approved: ["risk", "The candidate passed risk review."],
+  steward_proposed: ["steward", "The Steward proposed a config change (dry run)."],
+  steward_held: ["steward", "The Steward's change is held for the operator."],
+  steward_rejected: ["steward", "The chain rejected the Steward's change."],
+  steward_allowed: ["steward", "The chain allowed the Steward's change."],
 };
 const allowedMarkets = new Set(["Morpho", "Aave v3"]);
 const allowedKeys = new Set(["chainId", "market", "kind", "ts", "opportunity", "transaction", "capture"]);
