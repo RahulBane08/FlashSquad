@@ -89,7 +89,7 @@ async function main() {
   const { privateKeyToAccount } = await import("viem/accounts");
   const { baseSepolia } = await import("viem/chains");
   const { cappedTransport } = await import("./fee-cap.mjs");
-  const { fsyncSync, linkSync, unlinkSync, writeSync } = await import("node:fs");
+  const { fsyncSync, linkSync, statSync, unlinkSync, writeSync } = await import("node:fs");
   const send = process.argv.includes("--send");
   const dir = `${homedir()}/.flashsquad`;
   const stateFile = process.env.FLASHSQUAD_INFERENCE_BILLING_STATE ?? `${dir}/inference-billing.json`;
@@ -123,11 +123,12 @@ async function main() {
       let alive = false;
       try { process.kill(holder, 0); alive = true; } catch {}
       if (alive) { log({ event: "INFERENCE_BILLING", status: "ANOTHER_RUN", pid: holder }); return; }
-      // Taking over a dead holder's lock needs an exclusive claim named after that holder, kept for the whole run: of
-      // any runs that saw the same dead holder, exactly one creates the claim; the rest stop.
-      const claim = `${lock}.claim-${holder}`;
+      // Taking over a dead holder's lock needs an exclusive claim named after that holder. Claims are never deleted, so
+      // a run that saw the same dead holder, however late, can never take over a second time.
+      // Keyed on the holder's PID and the lock file's inode: PIDs repeat after a container restart, a fresh lock's inode does not.
+      const claim = `${lock}.claim-${holder}-${statSync(lock).ino}`;
       try { closeSync(openSync(claim, "wx", 0o600)); } catch { log({ event: "INFERENCE_BILLING", status: "ANOTHER_RUN" }); return; }
-      process.on("exit", () => { try { unlinkSync(claim); } catch {} });
+      if (Number(readFileSync(lock, "utf8")) !== holder) { log({ event: "INFERENCE_BILLING", status: "ANOTHER_RUN" }); return; }
       writeFileSync(lock, String(process.pid), { mode: 0o600 });
     }
     process.on("exit", () => { try { unlinkSync(lock); } catch {} });
