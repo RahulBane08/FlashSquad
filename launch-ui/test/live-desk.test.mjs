@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDeskCache } from "../server/index-cache.mjs";
@@ -12,6 +12,26 @@ const first = 100n;
 const rawLog = (block, index = 0) => ({ transactionHash: hex(Number(block)), logIndex: index, blockNumber: block });
 const empty = { activity: [], last_scan: null, updated_at: null };
 const timestamp = "2026-12-05T20:00:00.000Z";
+const later = "2026-12-05T20:00:01.000Z";
+const opportunity = "a".repeat(32);
+const scan = { chainId: 84532, market: "Morpho", kind: "no_opportunity", ts: timestamp };
+const captureEvent = {
+  ...scan, kind: "capture", opportunity, transaction: hex(first),
+  capture: {
+    healthFactorBps: "10020", token: { symbol: "USDC", decimals: 6 },
+    baselineQuote: "170100000", combinedQuote: "273600000",
+    route: { mode: "LIQUIDATION_PLUS_ARB", routeId: "sale-first" },
+    inference: { ran: true, changedRoute: true, source: "sniper" }, winner: "sniper",
+  },
+};
+
+async function telemetryFile(t, records) {
+  const folder = await mkdtemp(join(tmpdir(), "flashsquad-worker-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const path = join(folder, "events.ndjson");
+  await writeFile(path, records.map((record) => typeof record === "string" ? record : JSON.stringify(record)).join("\n") + "\n");
+  return path;
+}
 
 function capture(log, { winner = "scout", tokenAddress = "0x0000000000000000000000000000000000000011", swaps = 1 } = {}) {
   return {
@@ -140,23 +160,132 @@ test("keeps similarly named tokens separate and credits only the paid agent", ()
   assert.equal(view.captures[0].borrower.health_factor, undefined);
 });
 
-test("accepts only typed, scrubbed telemetry and marks it stale independently", async () => {
+test("accepts only typed, scrubbed telemetry and marks it stale independently", async (t) => {
   const f = fixture();
-  const folder = await mkdtemp(join(tmpdir(), "flashsquad-worker-"));
-  const path = join(folder, "events.ndjson");
-  const good = { chainId: 84532, market: "Morpho", kind: "no_opportunity", ts: timestamp, secret: "must-not-leak" };
-  await writeFile(path, [good, good, { ...good, chainId: 1 }, { ...good, kind: "toString" }, { ...good, market: "bad" }]
-    .map((record) => JSON.stringify(record)).join("\n") + "\n{truncated");
+  const path = await telemetryFile(t, [scan, scan, { ...scan, ts: later, secret: "must-not-leak" },
+    { ...scan, chainId: 1 }, { ...scan, kind: "toString" }, { ...scan, market: "bad" }, "{truncated"]);
   const cache = cacheFor(f, { telemetryReader: () => readTelemetry(path, f.now()) });
   await cache.refresh();
   const view = cache.snapshot();
   assert.equal(view.sources.worker, "current");
   assert.equal(view.activity.filter(({ kind }) => kind === "no_opportunity").length, 1);
   assert.ok(!JSON.stringify(view).includes("must-not-leak"));
-  f.advance(46_000);
+  f.advance(300_000);
+  await cache.refresh();
+  assert.equal(cache.snapshot().sources.worker, "current");
+  f.advance(1);
   await cache.refresh();
   assert.equal(cache.snapshot().sources.worker, "stale");
   assert.equal(cache.snapshot().sources.chain, "current");
+});
+
+test("reads a 4096-byte capture without adding it to activity", async (t) => {
+  const transaction = "0x" + "AB".repeat(32);
+  const event = { ...captureEvent, transaction };
+  const line = JSON.stringify(event);
+  const exactLimit = line.padEnd(4096);
+  const path = await telemetryFile(t, [exactLimit]);
+  const telemetry = await readTelemetry(path, Date.parse(later));
+  assert.deepEqual(telemetry.captures, {
+    [transaction.toLowerCase()]: { ...event, transaction: transaction.toLowerCase() },
+  });
+  assert.deepEqual(telemetry.activity, []);
+  assert.equal(telemetry.last_scan, null);
+  assert.equal(telemetry.updated_at, timestamp);
+});
+
+for (const [reason, invalid] of [
+  ["unknown top-level key", { ...scan, secret: "must-not-leak" }],
+  ["line over 4096 bytes", JSON.stringify(captureEvent).padEnd(4097)],
+  ["multibyte line over 4096 bytes",
+    JSON.stringify({ ...captureEvent, ts: "Dec\u00a05\u00a02026 20:00:00 GMT" }).padEnd(4096)],
+  ["invalid opportunity", { ...captureEvent, opportunity: opportunity.toUpperCase() }],
+  ["capture payload on a non-capture event", { ...captureEvent, kind: "eligible" }],
+  ["missing capture payload", { ...captureEvent, capture: undefined }],
+  ["extra capture key", { ...captureEvent, capture: { ...captureEvent.capture, extra: true } }],
+  ["invalid route mode", { ...captureEvent, capture: { ...captureEvent.capture, route: { ...captureEvent.capture.route, mode: "bad" } } }],
+  ["invalid token decimals", { ...captureEvent, capture: { ...captureEvent.capture, token: { symbol: "USDC", decimals: 37 } } }],
+]) {
+  test(`rejects telemetry with ${reason}`, async (t) => {
+    const path = await telemetryFile(t, [invalid]);
+    assert.deepEqual(await readTelemetry(path, Date.parse(later)), { ...empty, captures: {} });
+  });
+}
+
+test("dedupes activity by opportunity and kind using the newest timestamp", async (t) => {
+  const old = { ...scan, kind: "eligible", opportunity };
+  const newer = { ...old, market: "Aave v3", ts: later };
+  const path = await telemetryFile(t, [newer, old, { ...old, kind: "approved" },
+    { ...newer, opportunity: "b".repeat(32) }]);
+  const { activity, last_scan } = await readTelemetry(path, Date.parse(later));
+  assert.deepEqual(activity.map(({ ts, kind, message }) => [ts, kind, message.split(" · ")[0]]), [
+    [later, "eligible", "Aave v3"], [later, "eligible", "Aave v3"], [timestamp, "approved", "Morpho"],
+  ]);
+  assert.deepEqual(last_scan, activity[0]);
+});
+
+test("indexes the newest settled capture per opportunity, then per transaction", async (t) => {
+  const newest = { ...captureEvent, ts: later, transaction: hex(102) };
+  const path = await telemetryFile(t, [
+    newest, { ...captureEvent, transaction: hex(102), opportunity: "b".repeat(32) },
+    captureEvent, { ...newest, ts: "2026-12-05T20:00:02.000Z", transaction: undefined },
+    { ...captureEvent, transaction: undefined, opportunity: "c".repeat(32) },
+  ]);
+  const { captures } = await readTelemetry(path, Date.parse(later));
+  assert.deepEqual(captures, { [hex(102)]: newest });
+});
+
+test("enriches only the matching receipt and retains its token label", async (t) => {
+  const matched = capture(rawLog(first), { tokenAddress: "0x4ad57a5253b95c38a3f1f37d1224f6faa3bfc58f" });
+  const unmatched = capture(rawLog(first + 1n));
+  const records = [matched, unmatched];
+  const plain = buildDeskSnapshot(records, {}, empty, {}).captures;
+  const path = await telemetryFile(t, [captureEvent]);
+  const telemetry = await readTelemetry(path, Date.parse(later));
+  const [other, enriched] = buildDeskSnapshot(records, {}, telemetry, {}).captures;
+  assert.deepEqual(other, plain[0]);
+  assert.equal(JSON.stringify(other), JSON.stringify(plain[0]));
+  assert.equal(enriched.debt.token, "mUSDC");
+  assert.equal(enriched.borrower.health_factor, 1.002);
+  assert.deepEqual(enriched.routes, {
+    liquidation_only: { surplus: 170.1, legs: null, gas_eth: null },
+    combined: { surplus: 273.6, legs: null, gas_eth: null },
+  });
+  assert.equal(enriched.selected_route, "combined");
+  assert.equal(enriched.sniper.outcome, "proposed_better");
+  assert.deepEqual(enriched.sniper.inference, {
+    ran: true, changed_route: true, model: "Llama 3.3 70B · Workers AI",
+    suggestion: "Sniper inference changed the selected route.",
+  });
+
+  const differentDecimals = { ...matched, loan: { ...matched.loan, decimals: 18 } };
+  assert.deepEqual(buildDeskSnapshot([differentDecimals], {}, telemetry, {}).captures,
+    buildDeskSnapshot([differentDecimals], {}, empty, {}).captures);
+});
+
+test("skips enrichment when decimals differ even if the symbol matches", async (t) => {
+  // Receipt token displays as USDC with 18 decimals; telemetry says USDC with 6. Formatting with either would be wrong.
+  const sameSymbol = capture(rawLog(first));
+  sameSymbol.loan = { ...sameSymbol.loan, decimals: 18 };
+  const path = await telemetryFile(t, [captureEvent]);
+  const telemetry = await readTelemetry(path, Date.parse(later));
+  const plain = buildDeskSnapshot([sameSymbol], {}, empty, {}).captures;
+  assert.equal(plain[0].debt.token, "USDC");
+  assert.deepEqual(buildDeskSnapshot([sameSymbol], {}, telemetry, {}).captures, plain);
+});
+
+test("enriches liquidation-only captures with a signed quote and no inference", async (t) => {
+  const event = { ...captureEvent, capture: { ...captureEvent.capture, baselineQuote: "-500000", combinedQuote: null,
+    route: { mode: "LIQUIDATION_ALONE", routeId: "direct" },
+    inference: { ran: false, changedRoute: false, source: "rules" }, winner: "baseline" } };
+  const path = await telemetryFile(t, [event]);
+  const telemetry = await readTelemetry(path, Date.parse(later));
+  const [enriched] = buildDeskSnapshot([capture(rawLog(first), { swaps: 2 })], {}, telemetry, {}).captures;
+  assert.equal(enriched.routes.liquidation_only.surplus, -0.5);
+  assert.equal(enriched.routes.combined, undefined);
+  assert.equal(enriched.selected_route, "liquidation_only");
+  assert.equal(enriched.sniper.outcome, null);
+  assert.equal(enriched.sniper.inference, undefined);
 });
 
 test("shows signed minimum and complete fee alongside the cost reserve", () => {
@@ -182,4 +311,34 @@ test("gives Morpho fixture assets distinct, concise display labels", () => {
   assert.equal(view.captures[1].market, "mcbBTC/mUSDC");
   assert.equal(view.captures[1].surplus.token, "mUSDC");
   assert.deepEqual(Object.keys(view.ledger.lp.rebates).sort(), ["USDC", "mUSDC"]);
+});
+
+test("rejects an event whose transaction is present but malformed", async (t) => {
+  const approved = { ...scan, kind: "approved", opportunity, ts: later };
+  const path = await telemetryFile(t, [{ ...approved, transaction: 42 }, { ...approved, transaction: "0x12" }]);
+  const telemetry = await readTelemetry(path, Date.parse(later));
+  assert.deepEqual(telemetry.activity, []);
+  assert.equal(telemetry.updated_at, null);
+});
+
+test("keeps the last scan even when forty newer events fill the activity list", async (t) => {
+  const base = Date.parse(timestamp);
+  const newer = Array.from({ length: 41 }, (_, index) => ({ ...scan, kind: "approved", opportunity: index.toString(16).padStart(32, "0"),
+    ts: new Date(base + 1_000 + index).toISOString() }));
+  const path = await telemetryFile(t, [scan, ...newer]);
+  const telemetry = await readTelemetry(path, base + 60_000);
+  assert.equal(telemetry.activity.length, 40);
+  assert.ok(!telemetry.activity.some(({ kind }) => kind === "no_opportunity"));
+  assert.equal(telemetry.last_scan?.kind, "no_opportunity");
+  assert.equal(telemetry.last_scan?.ts, timestamp);
+});
+
+test("states the worker's route order in the selection reason", async (t) => {
+  const alternative = { ...captureEvent, capture: { ...captureEvent.capture, route: { mode: "LIQUIDATION_PLUS_ARB", routeId: "alternative-first" } } };
+  for (const [event, phrase] of [[captureEvent, /buys in the sale pool/], [alternative, /buys in the alternative pool/]]) {
+    const path = await telemetryFile(t, [event]);
+    const telemetry = await readTelemetry(path, Date.parse(later));
+    const [view] = buildDeskSnapshot([capture(rawLog(first), { tokenAddress: "0x4ad57a5253b95c38a3f1f37d1224f6faa3bfc58f" })], {}, telemetry, {}).captures;
+    assert.match(view.selection_reason, phrase);
+  }
 });

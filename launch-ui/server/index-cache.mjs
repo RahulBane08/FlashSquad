@@ -5,7 +5,7 @@ import { buildDeskSnapshot } from "./desk-data.mjs";
 const chunk = 1_500n;
 const chunkBudget = 4;
 const balanceInterval = 90_000;
-const telemetryFreshMs = 45_000;
+const telemetryFreshMs = 300_000;
 const emptyTelemetry = { activity: [], last_scan: null, updated_at: null };
 const key = (log) => `84532-${log.transactionHash}-${log.logIndex}`;
 

@@ -41,7 +41,7 @@ const RouteCard = ({ name, r, token, selected, max }) => (
       <>
         <div className="font-display font-bold text-3xl mt-2">{fmt(r.surplus, token)} <span className="text-sm text-[var(--ink-2)]">{token}</span></div>
         <div className="mt-2 h-1 bg-[var(--surface-2)]"><div className="h-full bg-[var(--ink)]" style={{ width: `${(r.surplus / max) * 100}%` }} /></div>
-        <div className="font-mono text-[11px] text-[var(--ink-2)] mt-2">gas {r.gas_eth} ETH · {r.legs?.length} legs</div>
+        {r.gas_eth != null && <div className="font-mono text-[11px] text-[var(--ink-2)] mt-2">gas {r.gas_eth} ETH · {r.legs?.length} legs</div>}
       </>
     ) : (
       <div className="text-sm text-[var(--ink-2)] mt-2">No quote was recorded for this route.</div>

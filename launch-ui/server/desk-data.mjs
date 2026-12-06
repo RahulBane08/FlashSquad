@@ -5,7 +5,18 @@ const chain = "Base Sepolia";
 const format = (value, token) => formatUnits(BigInt(value), token.decimals);
 const recentLimit = 40;
 
-function captureView(record) {
+const routeReasons = {
+  direct: "The worker selected the liquidation alone: no arbitrage leg beat it after costs.",
+  "sale-first": "The worker added an arbitrage leg that buys in the sale pool and sells in the alternative pool.",
+  "alternative-first": "The worker added an arbitrage leg that buys in the alternative pool and sells in the sale pool.",
+};
+const inferenceSuggestions = {
+  sniper: ["Sniper inference kept the selected route.", "Sniper inference changed the selected route."],
+  scout: ["The Scout proposal kept the selected route.", "The Scout proposal changed the selected route."],
+  rules: ["The routing rules kept the selected route.", "The routing rules changed the selected route."],
+};
+
+function captureView(record, workerCapture) {
   const { amounts, loan, collateral, id, protocol, timestamp, winner, block, hash } = record;
   const token = displayToken(loan);
   const collateralToken = displayToken(collateral);
@@ -25,7 +36,7 @@ function captureView(record) {
     ...(winner === "sniper" ? [{ agent: "sniper", kind: "paid", message: "The executor paid the Sniper share on-chain." }] : []),
     { agent: "split", kind: "payout", message: `${format(amounts.donation, loan)} ${token} rebated to active LPs.` },
   ].map((entry) => ({ ...entry, ts: timestamp, source: "seeded", capture_id: id }));
-  return {
+  const view = {
     id, source: "seeded", status: "confirmed", chain, protocol, market, settled_at: timestamp,
     borrower: { address: record.borrower }, collateral: { token: collateralToken },
     debt: { amount: format(amounts.debt, loan), token },
@@ -45,11 +56,33 @@ function captureView(record) {
     },
     surplus: { amount: format(amounts.netSurplus, loan), token }, split, timeline,
   };
+  // Quotes are base units: enrich only when the worker's decimals are the receipt token's decimals.
+  if (!workerCapture || workerCapture.token.decimals !== loan.decimals) return view;
+
+  const { healthFactorBps, baselineQuote, combinedQuote, route: workerRoute, inference } = workerCapture;
+  const routeQuote = (quote) => ({ surplus: Number(format(quote, loan)), legs: null, gas_eth: null });
+  view.borrower.health_factor = Number(healthFactorBps) / 10_000;
+  view.routes = {
+    liquidation_only: routeQuote(baselineQuote),
+    combined: combinedQuote === null ? undefined : routeQuote(combinedQuote),
+  };
+  view.selected_route = workerRoute.mode === "LIQUIDATION_PLUS_ARB" ? "combined" : "liquidation_only";
+  view.selection_reason = routeReasons[workerRoute.routeId];
+  view.sniper = {
+    outcome: inference.changedRoute ? "proposed_better" : null,
+    summary: "The worker recorded the route estimates and selection.",
+    inference: inference.ran ? {
+      ran: true, changed_route: inference.changedRoute, model: "Llama 3.3 70B · Workers AI",
+      suggestion: inferenceSuggestions[inference.source][inference.changedRoute ? 1 : 0],
+    } : undefined,
+  };
+  return view;
 }
 
 export function buildDeskSnapshot(records, balances, telemetry, checkpoint) {
   const ordered = [...records].sort((a, b) => Number(b.block) - Number(a.block) || (b.transactionIndex ?? 0) - (a.transactionIndex ?? 0) || (b.logIndex ?? 0) - (a.logIndex ?? 0));
-  const captures = ordered.slice(0, recentLimit).map(captureView);
+  const captures = ordered.slice(0, recentLimit)
+    .map((record) => captureView(record, telemetry.captures?.[record.hash.toLowerCase()]?.capture));
   const poolCount = new Set(ordered.map((record) => record.pool).filter(Boolean)).size;
   const identityByToken = new Map();
   const earnings = new Map();
