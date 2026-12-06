@@ -1,0 +1,31 @@
+# Render Blueprint: FlashSquad cloud workers. Create with "New > Blueprint" from this repo.
+# After creating: add the secret file cloud-keys.json (Environment > Secret Files) and paste the two Cloudflare values.
+# Leave FLASHSQUAD_CLOUD_SUBMIT at 0 until the Mac workers are stopped; then set it to 1.
+services:
+  - type: web
+    name: flashsquad-workers
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    buildFilter:
+      paths: [script/**, demo/**, deploy/**, Dockerfile, package.json, package-lock.json]
+    disk:
+      name: flashsquad-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - { key: HOME, value: /data }
+      - { key: FLASHSQUAD_CLOUD_SUBMIT, value: "0" }
+      - { key: FLASHSQUAD_TEST_KEY_FILE, value: /etc/secrets/cloud-keys.json }
+      - { key: FLASHSQUAD_LOCAL_SIGNERS, value: /etc/secrets/cloud-keys.json }
+      - { key: FLASHSQUAD_TX_OUTBOX, value: /data/.flashsquad/outbox.sqlite }
+      - { key: FLASHSQUAD_TELEMETRY, value: /data/.flashsquad/telemetry.ndjson }
+      - { key: FLASHSQUAD_CAPTURE_SEED, value: /app/deploy/seed/captures.ndjson }
+      - { key: FLASHSQUAD_ENS_NAMESPACE, value: flashsquad.eth }
+      - { key: FLASHSQUAD_SCOUT_AI, value: "1" }
+      - { key: BASE_SEPOLIA_RPC_URL, value: https://base-sepolia-rpc.publicnode.com }
+      - { key: SEPOLIA_RPC_URL, value: https://ethereum-sepolia-rpc.publicnode.com }
+      - { key: MORPHO_SCOUT_RPC_URL, value: https://base-sepolia-rpc.publicnode.com }
+      - { key: CLOUDFLARE_ACCOUNT_ID, sync: false }
+      - { key: CLOUDFLARE_API_TOKEN, sync: false }

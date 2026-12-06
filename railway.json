@@ -1,0 +1,13 @@
+{
+  "$schema": "https://railway.com/railway.schema.json",
+  "build": {
+    "builder": "DOCKERFILE",
+    "dockerfilePath": "Dockerfile",
+    "watchPatterns": ["script/**", "demo/**", "deploy/**", "Dockerfile", "package.json", "package-lock.json"]
+  },
+  "deploy": {
+    "healthcheckPath": "/healthz",
+    "restartPolicyType": "ALWAYS",
+    "numReplicas": 1
+  }
+}
