@@ -19,7 +19,7 @@ import { openSubmissionOutbox, reconcileSubmission } from "./submission-outbox.m
 import { createTrackRecorder, recordPayout, recordSettlement, verifyAgentIdentity } from "./ens-directory.mjs";
 import { checkTopupRoles, readTopupLimits, runAgentTopup, runFundingRules } from "./agent-topup.mjs";
 import { runPayouts } from "./payout-forward.mjs";
-import { readPreference } from "./ens-payment-preference.mjs";
+import { acceptsPayment, readPreference } from "./ens-payment-preference.mjs";
 
 const [filename, ...flags] = process.argv.slice(2);
 const replayFlags = flags.filter((flag) => /^--at-block=\d+$/.test(flag));
@@ -143,12 +143,14 @@ const sniper = sniperPolicy && createBackgroundAgent({ produce: sniperPolicy, ke
   onError: reportSniperFailure });
 const report = (value) => console.log(JSON.stringify({ chainId, ...value }, (_, item) => typeof item === "bigint" ? String(item) : item));
 let captureToken;
+let payoutToken;
 try {
   const [loan] = aave ? [aave.loan] : await client.readContract({
     address: morpho, args: [marketId], functionName: "idToMarketParams",
     abi: [parseAbiItem("function idToMarketParams(bytes32) view returns (address loanToken,address collateralToken,address oracle,address irm,uint256 lltv)")],
   });
   assert.ok(loan && loan !== zeroAddress, "Unknown loan token");
+  payoutToken = loan;
   const [symbol, decimals] = await Promise.all(["symbol", "decimals"].map((functionName) =>
     client.readContract({ address: loan, abi: erc20Abi, functionName })));
   const token = { symbol, decimals };
@@ -156,6 +158,16 @@ try {
   captureToken = token;
 } catch {
   report({ status: "TELEMETRY_TOKEN_UNKNOWN" });
+}
+// ENSIP-31: the executor pays every agent in this market's loan token on this chain, so each agent's ENS
+// payment-preference record must list exactly that token and chain before the worker settles anything.
+if (ensClient && payoutToken) {
+  const declined = [];
+  for (const role of ["scout", "risk", "exec", "sniper"]) {
+    if (!acceptsPayment(await readPreference(ensClient, `${role}.${config.ens.namespace}`), { chainId, token: payoutToken })) declined.push(role);
+  }
+  assert.equal(declined.length, 0, `ENS payment-preference does not accept ${payoutToken} on chain ${chainId}: ${declined.join(", ")}`);
+  report({ status: "PAYMENT_PREFERENCE_OK", token: getAddress(payoutToken), roles: 4 });
 }
 const market = aave ? "Aave v3" : "Morpho";
 const telemetry = createTelemetry();

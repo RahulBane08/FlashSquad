@@ -29,7 +29,9 @@ test("decodes the spec record in order, and round-trips the demo preference", ()
 test("one malformed entry invalidates the whole record", () => {
   for (const bad of [specRecord.slice(0, -2), `${baseUsdc}00`, ethUsdc.replace("0x0001", "0x0002"),
     ethUsdc.replace("0x00010000", "0x00010001"), "0x0001000001011301",
-    `0x00010000010113${"ab".repeat(19)}`]) { // a 19-byte address: complete, but not an EVM address
+    `0x00010000010113${"ab".repeat(19)}`, // a 19-byte address: complete, but not an EVM address
+    "0x0001000002000100", // chain 1 zero-padded to two bytes: non-minimal
+    "0x00010000072000000000000100"]) { // chain 2^53 + 1 would round to another chain
     assert.throws(() => decodePreference(bad), /Malformed payment-preference/, bad);
   }
 });

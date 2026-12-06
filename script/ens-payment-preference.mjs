@@ -13,7 +13,9 @@ const setDataAbi = parseAbi(["function setData(bytes name,string key,bytes value
 const universalAbi = parseAbi(["function resolve(bytes name,bytes data) view returns (bytes,address)"]);
 
 function chainBytes(chainId) {
+  if (BigInt(chainId) <= 0n) throw new Error("Chain id must be positive");
   let hex = BigInt(chainId).toString(16);
+  if (hex.length > 510) throw new Error("Chain id longer than 255 bytes");
   if (hex.length % 2) hex = `0${hex}`;
   return hexToBytes(`0x${hex}`);
 }
@@ -37,7 +39,11 @@ export function decodePreference(value) {
     if (bytes[at + 2] !== 0x00 || bytes[at + 3] !== 0x00) throw new Error("Malformed payment-preference: not an EVM chain");
     const chainLength = bytes[at + 4];
     if (chainLength === 0 || bytes.length < at + 5 + chainLength + 1) throw new Error("Malformed payment-preference: bad chain reference");
-    const chainId = Number(BigInt(toHex(bytes.slice(at + 5, at + 5 + chainLength))));
+    // Minimal big-endian (no leading zero byte), and exact as a JS number: a rounded id could match another chain.
+    if (bytes[at + 5] === 0) throw new Error("Malformed payment-preference: non-minimal chain reference");
+    const chainBig = BigInt(toHex(bytes.slice(at + 5, at + 5 + chainLength)));
+    if (chainBig > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Malformed payment-preference: chain id out of range");
+    const chainId = Number(chainBig);
     const addressAt = at + 5 + chainLength;
     const addressLength = bytes[addressAt];
     if (addressLength !== 0 && addressLength !== 20) throw new Error("Malformed payment-preference: bad address length");
