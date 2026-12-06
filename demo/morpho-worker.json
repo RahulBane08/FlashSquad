@@ -31,5 +31,11 @@
   "ens": {
     "namespace": "flashsquad.eth",
     "trackRecord": true
+  },
+  "telemetry": {
+    "markets": {
+      "0x22155c634b15d1d99cd3bbf889800c9e1812f097039b60d825ecbe69f8119792": "Aave v3",
+      "0x8521e6f46ff54c271b07914de5a0f0dfac4002564e9813c84dda0ad0571561e5": "Morpho"
+    }
   }
 }

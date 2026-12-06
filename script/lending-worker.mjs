@@ -10,6 +10,7 @@ import { discoverMorphoBorrowers, scanMorphoMarket } from "./morpho-scout.mjs";
 import { aaveBaseSepoliaPool, discoverAaveBorrowers, scanAaveMarket } from "./aave-scout.mjs";
 import { executorSniper, loadModularMarket, quoteModularSize, readPoolSignal, modularAbi } from "./modular-scout.mjs";
 import { signReviewedModularPlan } from "./modular-governance.mjs";
+import { createTelemetry, recoveredEvent, safeOpportunityId, strategyMarkets } from "./telemetry.mjs";
 import { hintBinding, opportunityKey } from "./agent-hints.mjs";
 import { createBackgroundAgent, createScoutPriorityPolicy, createSniperPolicy, planCandidates, scoutHints, scoutInputKey,
   sniperHints, sniperInputKey } from "./swarm.mjs";
@@ -140,6 +141,10 @@ const sniperPolicy = createSniperPolicy(ai);
 const sniper = sniperPolicy && createBackgroundAgent({ produce: sniperPolicy, keyOf: sniperInputKey,
   onError: reportSniperFailure });
 const report = (value) => console.log(JSON.stringify({ chainId, ...value }, (_, item) => typeof item === "bigint" ? String(item) : item));
+const market = aave ? "Aave v3" : "Morpho";
+const telemetry = createTelemetry();
+const marketOf = strategyMarkets({ strategyId: quotePolicy.strategyId, market, configured: config.telemetry?.markets });
+const emit = (kind, extra = {}) => telemetry.emit({ chainId, market, kind, ...extra });
 const discoverBorrowers = aave ? discoverAaveBorrowers : discoverMorphoBorrowers;
 const source = aave ? { client, pool: aave.pool, pair } : { client, morpho, marketId };
 let cursor = fromBlock;
@@ -189,7 +194,11 @@ async function tick() {
       account: signer.payout.account, chainId: chain.id, feeCap: signer.feeCap });
   }
   if (pending) {
-    report(await recover(pending, block));
+    const outcome = await recover(pending, block);
+    report(outcome);
+    emit("scan");
+    const settled = recoveredEvent({ id: pending.id, outcome, marketOf });
+    if (settled) telemetry.emit(settled);
     return;
   }
   if (block.hash === last || block.number < fromBlock) return;
@@ -202,8 +211,12 @@ async function tick() {
   }
   const anchors = stable.hash === block.hash ? finalized
     : await discoverBorrowers({ ...source, fromBlock: cursor, block, known: finalized });
+  const opportunityOf = (borrower) => safeOpportunityId({
+    chainId, market, strategyId: quotePolicy.strategyId, borrower, anchor: anchors.get(borrower),
+  });
   const scanParams = { ...source, fromBlock, block, anchors };
   const scan = aave ? await scanAaveMarket(scanParams) : await scanMorphoMarket({ ...scanParams, includeSizes: true });
+  emit("scan");
   const opportunityId = (borrower) => `${chainId}:${executor.toLowerCase()}:${quotePolicy.strategyId.toLowerCase()}:${borrower.toLowerCase()}:${anchors.get(borrower)}`;
   const opportunities = aave ? scan.positions.filter((position) => position.liquidatable)
     .map(({ borrower, debtInReserve, collateralInReserve }) => ({ borrower, debt: debtInReserve,
@@ -225,9 +238,11 @@ async function tick() {
       }).catch(reportSniperFailure);
     }
     last = block.hash;
+    emit("no_opportunity");
     report({ status: "NO_CANDIDATE", blockNumber: block.number, discovered: scan.discovered });
     return;
   }
+  for (const { borrower } of eligible) emit("eligible", { opportunity: opportunityOf(borrower) });
   const context = await loadContext();
   const current = hintBinding(context);
   const health = new Map(scan.positions.map(({ borrower, healthFactor, maxBorrow, debt }) => [borrower,
@@ -241,6 +256,13 @@ async function tick() {
   const signal = sniper ? await readPoolSignal(context) : null;
   if (signal) sniper.observe(signal);
   const hints = sniperHints(signal && sniper.latest(signal), signal, costs.arbInput);
+  const modelProposed = new Map();
+  for (const { borrower, agent } of candidates) {
+    modelProposed.set(borrower, hints.length > 0 || agent !== "baseline" || modelProposed.get(borrower) === true);
+  }
+  for (const [borrower, proposed] of modelProposed) {
+    emit(proposed ? "model_proposed" : "model_skipped", { opportunity: opportunityOf(borrower) });
+  }
   const search = { source: hints.length ? "sniper" : "rules", routes: routeIds, hints,
     ...(signal && { premiumBps: signal.premiumBps }) };
   let best;
@@ -283,6 +305,7 @@ async function tick() {
     const { review, envelope } = await signReviewedModularPlan({ context, trade, chain, riskWallet: signer.risk });
     if (!envelope) {
       last = block.hash;
+      emit("rejected", { opportunity: opportunityOf(best.trade.borrower) });
       report({ status: "RISK_REJECTED", review });
       return;
     }
@@ -307,6 +330,12 @@ async function tick() {
       const outcome = await recover(entry, block);
       report({ ...outcome, borrower: best.trade.borrower, strategyId: best.trade.strategyId,
         route: best.mode, expectedNet: best.expectedNet, winner: best.agent, discovery: search, review });
+      const opportunity = opportunityOf(best.trade.borrower);
+      if (outcome.status === "SETTLED" || outcome.status === "REJECTED") {
+        emit(outcome.status === "SETTLED" ? "approved" : "rejected", { opportunity, transaction: outcome.hash });
+      } else {
+        emit("approved", { opportunity });
+      }
     } else {
       last = block.hash;
       report({ status: "OUTBOX_OR_BUDGET_LIMIT" });
