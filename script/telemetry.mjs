@@ -62,11 +62,15 @@ export function strategyMarkets({ strategyId, market, configured = {} }) {
   return (id) => table.get(String(id).toLowerCase());
 }
 
-// The event for a recovered settlement, or null when it is not final or its strategy's market is unknown.
-export function recoveredEvent({ id, outcome, marketOf }) {
+// The event for a recovered settlement, or null when it is not final, its strategy's market is unknown, or it belongs
+// to another worker's strategy. Both workers share the outbox and both settle its pending entry, so without the owner
+// check every settlement was written twice (seen live: two `approved` lines 1 ms apart for 0x482309ad).
+export function recoveredEvent({ id, outcome, marketOf, ownStrategyId }) {
+  assert.match(String(ownStrategyId), /^0x[0-9a-fA-F]{64}$/, "recoveredEvent needs this worker's strategy ID");
   if (outcome?.status !== "SETTLED" && outcome?.status !== "REJECTED") return null;
   const parsed = parseOutboxId(id);
-  const market = parsed && marketOf(parsed.strategyId);
+  if (!parsed || parsed.strategyId.toLowerCase() !== ownStrategyId.toLowerCase()) return null;
+  const market = marketOf(parsed.strategyId);
   if (!market) return null;
   return { chainId: parsed.chainId, market, kind: outcome.status === "SETTLED" ? "approved" : "rejected",
     opportunity: safeOpportunityId({ ...parsed, market }), transaction: outcome.hash };

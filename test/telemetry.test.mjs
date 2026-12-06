@@ -313,23 +313,28 @@ test("emit returns synchronously even when append never resolves", { timeout: 2_
   await started.promise;
 });
 
-test("a recovered settlement is labelled with its own strategy's market, or not emitted", () => {
-  const morpho = `0x${"11".repeat(32)}`;
+test("a recovered settlement is written only by the worker that owns its strategy, labelled with its market", () => {
+  const morpho = `0x${"ab".repeat(32)}`;
   const aave = `0x${"22".repeat(32)}`;
   const txAnchor = `0x${"ef".repeat(32)}:7`;
   const hash = `0x${"77".repeat(32)}`;
   const idFor = (strategy) => `84532:${executor}:${strategy}:${borrower}:${txAnchor}`;
-  // The Aave worker recovers a Morpho settlement.
-  const marketOf = strategyMarkets({ strategyId: aave, market: "Aave v3", configured: { [morpho]: "Morpho" } });
-  const event = recoveredEvent({ id: idFor(morpho), outcome: { status: "SETTLED", hash }, marketOf });
-  assert.deepEqual(event, { chainId: 84532, market: "Morpho", kind: "approved", transaction: hash,
-    opportunity: opportunityId({ chainId: 84532, market: "Morpho", strategyId: morpho, borrower, anchor: txAnchor }) });
-  assert.equal(recoveredEvent({ id: idFor(aave), outcome: { status: "REJECTED", hash }, marketOf }).kind, "rejected");
-  assert.equal(recoveredEvent({ id: idFor(aave), outcome: { status: "REJECTED", hash }, marketOf }).market, "Aave v3");
-  // Unknown strategy, unparseable id, or a non-final outcome: no event.
-  assert.equal(recoveredEvent({ id: idFor(`0x${"33".repeat(32)}`), outcome: { status: "SETTLED", hash }, marketOf }), null);
-  assert.equal(recoveredEvent({ id: "garbage", outcome: { status: "SETTLED", hash }, marketOf }), null);
-  assert.equal(recoveredEvent({ id: idFor(morpho), outcome: { status: "CONFIRMING", hash }, marketOf }), null);
+  const aaveMarkets = strategyMarkets({ strategyId: aave, market: "Aave v3", configured: { [morpho]: "Morpho" } });
+  const morphoMarkets = strategyMarkets({ strategyId: morpho, market: "Morpho", configured: { [aave]: "Aave v3" } });
+  // Both workers settle the same shared-outbox entry; only the Morpho worker writes the Morpho settlement.
+  const settled = { id: idFor(morpho), outcome: { status: "SETTLED", hash } };
+  assert.equal(recoveredEvent({ ...settled, marketOf: aaveMarkets, ownStrategyId: aave }), null);
+  assert.deepEqual(recoveredEvent({ ...settled, marketOf: morphoMarkets, ownStrategyId: `0x${"AB".repeat(32)}` }),
+    { chainId: 84532, market: "Morpho", kind: "approved", transaction: hash,
+      opportunity: opportunityId({ chainId: 84532, market: "Morpho", strategyId: morpho, borrower, anchor: txAnchor }) });
+  const rejected = recoveredEvent({ id: idFor(aave), outcome: { status: "REJECTED", hash }, marketOf: aaveMarkets, ownStrategyId: aave });
+  assert.equal(rejected.kind, "rejected");
+  assert.equal(rejected.market, "Aave v3");
+  assert.equal(recoveredEvent({ id: idFor(aave), outcome: { status: "REJECTED", hash }, marketOf: morphoMarkets, ownStrategyId: morpho }), null);
+  // Unparseable id or a non-final outcome: no event. A caller that forgets its strategy fails loudly.
+  assert.equal(recoveredEvent({ id: "garbage", outcome: { status: "SETTLED", hash }, marketOf: morphoMarkets, ownStrategyId: morpho }), null);
+  assert.equal(recoveredEvent({ ...settled, outcome: { status: "CONFIRMING", hash }, marketOf: morphoMarkets, ownStrategyId: morpho }), null);
+  assert.throws(() => recoveredEvent({ ...settled, marketOf: morphoMarkets }), /needs this worker's strategy ID/);
   assert.throws(() => strategyMarkets({ strategyId: aave, market: "Aave v3", configured: { [aave]: "Morpho" } }), /disagrees/);
   assert.throws(() => strategyMarkets({ strategyId: aave, market: "Aave v3", configured: { [morpho]: "Compound" } }), /Invalid telemetry market/);
 });

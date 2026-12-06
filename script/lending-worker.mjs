@@ -212,7 +212,7 @@ async function tick() {
     const outcome = await recover(pending, block);
     report(outcome);
     emit("scan");
-    const settled = recoveredEvent({ id: pending.id, outcome, marketOf });
+    const settled = recoveredEvent({ id: pending.id, outcome, marketOf, ownStrategyId: quotePolicy.strategyId });
     if (settled) {
       telemetry.emit(settled);
       if (settled.kind === "approved" && settled.transaction) {
