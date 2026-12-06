@@ -20,5 +20,5 @@
 .hero-points { margin-top: 0.75rem; list-style: none; padding: 0; }
 .hero-points li { position: relative; padding-left: 1.5rem; margin-top: 0.35rem; }
 .hero-points li::before { content: "→"; position: absolute; left: 0; color: var(--ink-3, currentColor); }
-.hero-intro { max-width: 36rem; }
-@media (min-width: 768px) { .hero-intro { max-width: 48rem; } .hero-points li { white-space: nowrap; } }
+.hero-intro { max-width: 36rem; font-family: "JetBrains Mono", monospace; font-size: 14px; }
+@media (min-width: 768px) { .hero-intro { max-width: 50rem; font-size: 15px; } .hero-points li { white-space: nowrap; } }

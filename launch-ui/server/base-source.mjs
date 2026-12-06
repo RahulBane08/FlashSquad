@@ -57,7 +57,7 @@ const strategies = {
 export const agentList = [
   { id: "scout", name: "Scout", ens: "scout.flashsquad.eth", model: "AI agent · Llama 3.3", role: "Ranks risky loans and picks routes to test." },
   { id: "sniper", name: "Sniper", ens: "sniper.flashsquad.eth", model: "AI agent · Llama 3.3", role: "Sizes an arbitrage leg, kept only if it wins." },
-  { id: "risk", name: "Risk", ens: "risk.flashsquad.eth", model: "Deterministic agent", role: "Re-checks the plan and signs it." },
+  { id: "risk", name: "Risk", ens: "risk.flashsquad.eth", model: "Deterministic · AI explains", role: "Re-checks the plan and signs it." },
   { id: "executor", name: "Executor", ens: "exec.flashsquad.eth", model: "Deterministic agent", role: "Submits the signed plan on chain." },
 ];
 const tokenAliases = {

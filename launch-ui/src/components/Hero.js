@@ -27,7 +27,6 @@ export const Hero = ({ desk, replay, sourceStatus }) => {
   const ref = useRef(null);
   const { scrollYProgress } = useScroll({ target: ref, offset: ["start start", "end start"] });
   const imgY = useTransform(scrollYProgress, [0, 1], ["0%", "18%"]);
-  const imgScale = useTransform(scrollYProgress, [0, 1], [1.08, 1.2]);
 
   return (
     <section id="desk" ref={ref} className="relative pt-28 md:pt-32 pb-16 md:pb-24 overflow-hidden" data-testid="hero-section">
@@ -37,12 +36,13 @@ export const Hero = ({ desk, replay, sourceStatus }) => {
         style={{ clipPath: "polygon(22% 0, 100% 0, 100% 100%, 0 100%)" }}
       >
         <motion.img
-          src="/img/pad.jpg"
-          alt="Rocket standing on a launch pad at dusk"
-          style={{ y: imgY, scale: imgScale }}
-          className="w-full h-full object-cover grayscale contrast-125 brightness-75"
+          src="/img/settlement-flow.jpg"
+          alt="Borrower health falls through the liquidation threshold; the settlement splits to LPs, agents and the treasury"
+          style={{ y: imgY, objectFit: "contain", objectPosition: "center 14%", padding: "0 2.5rem 0 4rem",
+            WebkitMaskImage: "radial-gradient(ellipse 60% 30% at 62% 32%, black 60%, transparent 100%)",
+            maskImage: "radial-gradient(ellipse 60% 30% at 62% 32%, black 60%, transparent 100%)" }}
+          className="w-full h-full"
         />
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_60%_35%,transparent_0,rgba(7,8,11,.55)_45%,#07080b_85%)]" />
         <div className="absolute inset-0 bg-gradient-to-t from-[#07080b] via-transparent to-transparent" />
       </div>
 
