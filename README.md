@@ -2,6 +2,11 @@
 
 FlashSquad is a governed liquidation desk that borrows from Uniswap v4 and shares liquidation surplus with LPs. Scout compares a collateral sale alone with a sale followed by arbitrage. Risk rechecks the result and signs the minimum surplus and exact route. Executor submits the signed call through Bloxchain. One transaction liquidates, settles the original draw, and distributes the surplus.
 
+**Live desk:** [flashsquad.vercel.app](https://flashsquad.vercel.app) · feed [`/api/desk`](https://flashsquad.vercel.app/api/desk). Cloud workers run around the clock on Base Sepolia across two markets:
+
+- **Aave V3**: the real Base Sepolia Aave market and its Chainlink ETH feed. A borrower is parked just above health factor 1, and the agents liquidate it on their own when ETH ticks down.
+- **Morpho Blue**: a demo market on a mock oracle, so a fresh liquidation arrives every few minutes. Every third round is set up so that liquidation alone wins; the other rounds let Sniper's liquidation-plus-arbitrage route win. The desk shows both route types side by side.
+
 Set `DEMO_NAME` to change the display title independently of ENS.
 
 The liquidation demo runs on a disposable Anvil chain with Uniswap v4 core, Bloxchain v2, a seeded lending position, and fixture tokens. It compares three routes, verifies a rejected Scout transaction, then executes the approved liquidation and reconciles the LP, agent and treasury payments. The [liquidation executor](src/FlashLiquidationExecutor.sol) uses the Morpho Blue liquidation interface. A separate historical Base fork verifies actual Morpho settlement and compares arbitrage routes. Both demos identify their simulation environment in the output.
@@ -131,6 +136,41 @@ FLASHSQUAD_ENS_NAMESPACE=flashsquad.eth npm run verify:receipt -- --combined
 
 The verifier resolves each name and matches it to the actual Scout, Risk, or Executor address in the Base Sepolia transactions. The local desk can run the same live check. Opt-in registration uses test ETH, `ENS_PUBLISH=1`, the test keys file, and an approved HTTPS URL for the agent profiles. A `sniper` key in that file adds `sniper.<namespace>`. `node script/ens-agents.mjs --trace <settlement hash>` traces one Base Sepolia settlement (`BASE_SEPOLIA_RPC_URL`): both agents' names, the winner recorded in ENS, that the executor paid the ENS Scout address, and for a Sniper win that the recorded forward moved exactly the settlement's `eachAgent` from Scout to Sniper.
 
+## Steward: review before settle (Bloxchain time-lock)
+
+The Steward (`gpt-oss-120b` on Workers AI) watches recent settlements and proposes changes to the strategy. Each proposal is enforced on chain by the Bloxchain governed account:
+
+| Steward action | What the chain does |
+|---|---|
+| Change the payout split | **Rejected.** The Steward holds no role for `updateSplit`, so the guard refuses it |
+| Approve or disable a pool, enable or disable the strategy | **Held.** Filed with `executeWithTimeLock`; it waits on chain until the operator approves or cancels it |
+
+The operator reviews holds from a separate key on their own machine (`script/steward-hold-review.mjs`), never in the cloud. The desk lists each hold with its request and outcome.
+
+| Hold | Request | Outcome |
+|---|---|---|
+| #62 | [`0x505a…6d79`](https://sepolia.basescan.org/tx/0x505a8011eba120a5c7600c35a88059746ede3d81eb54e8f009548aa698066d79) | Cancelled [`0xfee6…2d58`](https://sepolia.basescan.org/tx/0xfee61b056fae416731ae72e225b5d0f07ff5a9e001e22c5fe00df39e04242d58) |
+| #63 | [`0x5e14…9b74`](https://sepolia.basescan.org/tx/0x5e148adfa0f975999553068d653d34f3ced62ffefb54e08273ac4017c51e9b74) | Approved [`0x139d…ec8f`](https://sepolia.basescan.org/tx/0x139dcbb12a4a5de7a545f25517d6c4eeea1821fc8be706d70bab68bbb951ec8f) |
+| #66 | [`0xe757…b0da`](https://sepolia.basescan.org/tx/0xe7578af9c5abb7f1aa411b1e3e46c72cacd925b8356a2dbe4bd1b64b45f9b0da) | Approved [`0x4342…98f2`](https://sepolia.basescan.org/tx/0x434211acd258d18f0a4567bf224ffb41fb47e70cc1fa02772b6a09c7f68798f2) |
+
+Hold setup: [guard schemas](https://sepolia.basescan.org/tx/0x72fcc103e2ea20eeb12229ef7a8241933083af05b4f5fa758a6d1061ec8b4ee4) · [hold roles](https://sepolia.basescan.org/tx/0x3d1a4ac947df494f42aa52d880d532fd6ee1e17e0615c1e4e78b8e7e2dd62256). Code: [`script/steward-hold.mjs`](script/steward-hold.mjs), [`script/steward-agent.mjs`](script/steward-agent.mjs).
+
+## ENS: names agents can find, verify and pay
+
+Each agent has a name under `flashsquad.eth` on Ethereum Sepolia (ENSv2). The workers and the desk read these records from ENS at runtime.
+
+| Record | What it does |
+|---|---|
+| address, `agent-context`, `agent-endpoint[web]` | Who the agent is and where to reach it. `ens-agents.mjs --trace` checks that the executor paid the address the name resolves to |
+| `payment-preference` (ENSIP-31) | ERC-7930 list of the tokens and chains the agent accepts. Both workers check it at start (`PAYMENT_PREFERENCE_OK`), and a payout the record does not accept is held unsigned. [Records](https://sepolia.etherscan.io/tx/0x2931de6cbc2f92a359338ebe7155de37e7180975d5757e2136c9da35e0cfa343) · [`script/ens-payment-preference.mjs`](script/ens-payment-preference.mjs) |
+| `agent-registration[…][id]` (ENSIP-25) | Links the name to its entry in the ERC-8004 AgentIdentity registry ([`0x8004A818…BD9e`](https://sepolia.etherscan.io/address/0x8004A818BFB912233c491871b3d84c89A494BD9e)). Each entry stores an on-chain registration file naming the ENS name back, so the link verifies from either side. Ids: scout 12020, risk 12021, exec 12022, sniper 12023. [Records](https://sepolia.etherscan.io/tx/0x83f7173b3caa1df3912b2a724162fd2e14ec654bdf9f8ef7a7727f0e7d8d7a17) · [`script/ens-agent-registry.mjs`](script/ens-agent-registry.mjs) |
+| Settlement track record | After each settlement the winning agent is written to ENS; the desk reads it back |
+
+```bash
+node script/ens-payment-preference.mjs    # reads all four records (dry run)
+node script/ens-agent-registry.mjs        # verifies both halves of each registry link (dry run)
+```
+
 ## Inside one settlement
 
 Each step of a settlement is one line of [`ModularLiquidationExecutor.sol`](https://github.com/RahulBane08/FlashSquad/blob/c455ff979af15a4d0f4f3e3d1ffbe1f434a073e2/src/ModularLiquidationExecutor.sol). The links are pinned to a commit so the line numbers stay exact.
@@ -175,6 +215,10 @@ node --env-file=.env.flashsquad.local script/demo-cycle.mjs --cycles=3   # omit 
 node --env-file=.env.flashsquad.local script/morpho-repeg.mjs            # dry run: shows the current gap
 ```
 
+Every third round (`--liquidation-only-every=3`) re-pegs the sale pool 200 bps under the alternative pool instead. Then liquidation alone is the better route, and the workers choose it. [Liquidation-only settlement](https://sepolia.basescan.org/tx/0x24bad93bab32b53107bb4e3ce9fb4a67cd311724167cce7535c104bb76899cd9) · [Liquidation-plus-arbitrage settlement](https://sepolia.basescan.org/tx/0xbc2bfc395fb8e498abd4fdadd91bf9ffedbdc57f836fa4a0c32bebd23c3a100e)
+
+On Aave, the cloud supervisor runs [`script/aave-round-once.mjs`](script/aave-round-once.mjs) every 10 minutes: it re-pegs the Aave sale pool to the oracle, then funds a borrower and parks it at health factor 1.002. The next real ETH tick down on the Chainlink feed makes it liquidatable, and the Aave worker settles it with no human involved.
+
 One re-peg on Base Sepolia moved the gap from 3052 to 1000 bps: [re-peg swap](https://sepolia.basescan.org/tx/0xab12ed4e0b2a148fa4af967ece5667fa44881cd21d0c4977e454b5a241f13a5d).
 
 ## Agent profiles
@@ -196,6 +240,16 @@ Simulates the route again and signs the exact liquidation parameters and minimum
 **`exec.flashsquad.eth`**
 
 Checks the signed parameters and submits the transaction. Bloxchain controls which account can submit and which executor contract it may call.
+
+### Sniper
+
+**`sniper.flashsquad.eth`**
+
+Reads the gap between the two v4 pools and proposes an arbitrage leg and its size (Llama 3.3 on Workers AI, with a rules fallback). When the liquidation-plus-arbitrage route wins, Sniper is paid the Scout share on chain.
+
+### Steward
+
+Watches recent settlements and proposes strategy changes (`gpt-oss-120b`). It cannot change the payout split, and any pool or strategy change waits on chain for the operator. See [Steward: review before settle](#steward-review-before-settle-bloxchain-time-lock).
 
 ## Read-only Base Sepolia Scout
 
