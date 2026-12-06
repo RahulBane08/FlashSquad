@@ -27,7 +27,7 @@ FlashSquad is a governed liquidation desk run by five autonomous agents: **Scout
 | Aave V3 Pool | [`0x8bAB…aE27`](https://sepolia.basescan.org/address/0x8bAB6d1b75f19e9eD9fCe8b9BD338844fF79aE27) |
 | Earlier executor (Morpho fixture, Scout forwards Sniper's share) | [`0x27ed…f905`](https://sepolia.basescan.org/address/0x27ed5ca81808249e3061cd739b0e0a6095c0f905) |
 
-Agent names live on Ethereum Sepolia under `flashsquad.eth`: [scout](https://sepolia.app.ens.domains/scout.flashsquad.eth), [risk](https://sepolia.app.ens.domains/risk.flashsquad.eth), [exec](https://sepolia.app.ens.domains/exec.flashsquad.eth), [sniper](https://sepolia.app.ens.domains/sniper.flashsquad.eth). Gas top-ups for the agents come from the treasury's ETH.
+Agent names live on Ethereum Sepolia under `flashsquad.eth`: [scout](https://sepolia.app.ens.domains/scout.flashsquad.eth), [risk](https://sepolia.app.ens.domains/risk.flashsquad.eth), [exec](https://sepolia.app.ens.domains/exec.flashsquad.eth), [sniper](https://sepolia.app.ens.domains/sniper.flashsquad.eth). Gas top-ups for the agents come from the treasury's ETH, which it buys with the USDC it earns ([agents pay their own way](#agents-pay-their-own-way)).
 
 ## Inside one settlement
 
@@ -62,13 +62,13 @@ In each settlement below, the live Morpho worker chose Sniper's route, a liquida
 
 ## Agent profiles
 
-Each agent runs as its own process with its own key, ENS name and on-chain role. Scout, Sniper and Steward use an LLM on Cloudflare Workers AI. If the model is unavailable, Scout and Sniper fall back to rules and keep liquidating; the Steward simply skips that turn. Risk and Exec are deterministic by design: the agents that sign and submit funds re-check every number instead of trusting a model.
+Each agent runs as its own process with its own key, ENS name and on-chain role. Scout, Sniper and Steward use an LLM on Cloudflare Workers AI, and Risk uses one to explain its decisions. If the model is unavailable, Scout and Sniper fall back to rules and keep liquidating; the Steward simply skips that turn. Risk and Exec are deterministic by design: the agents that sign and submit funds re-check every number instead of trusting a model.
 
 | Agent | Decides | Model |
 |---|---|---|
 | Scout | Which routes to explore; the best simulated surplus wins | Llama 3.3 (rules fallback) |
 | Sniper | Proposes an arbitrage leg and its size | Llama 3.3 (rules fallback) |
-| Risk | Re-simulates and signs the minimum surplus | Deterministic |
+| Risk | Re-simulates and signs the minimum surplus | Deterministic decision, explained by Llama 3.3 |
 | Exec | Submits through the Bloxchain governed account | Deterministic |
 | Steward | Strategy changes, held on chain for the operator | gpt-oss-120b |
 
@@ -82,7 +82,7 @@ Simulates the collateral sale and any candidate arbitrage legs at the same block
 
 **`risk.flashsquad.eth`**
 
-Simulates the route again and signs the exact liquidation parameters and minimum surplus for the governed account.
+Simulates the route again and signs the exact liquidation parameters and minimum surplus for the governed account. The decision is deterministic; afterwards Risk explains it in one plain sentence (Llama 3.3), shown on the desk's agent feed. The sentence may not contain numbers, so the model can describe a decision but never change one.
 
 ### Exec
 
@@ -99,6 +99,11 @@ Reads the gap between the two v4 pools and proposes an arbitrage leg and its siz
 ### Steward
 
 Watches recent settlements and proposes strategy changes (`gpt-oss-120b`). It cannot change the payout split, and any pool or strategy change waits on chain for the operator. See [Steward: review before settle](#steward-review-before-settle-bloxchain-time-lock).
+
+## Agents pay their own way
+
+- **Inference.** Every model call by Scout, Sniper and Risk is metered (input and output tokens) and priced at Cloudflare's published Workers AI rates. Every 30 minutes each agent pays its bill in USDC, from its own wallet and its own earnings, to the treasury that runs the model account. Bills under 0.01 USDC carry forward. The Steward earns nothing, so the treasury covers its calls. Code: [`inference-billing.mjs`](script/inference-billing.mjs).
+- **Gas.** The treasury swaps the USDC it earns for ETH in our Uniswap v4 pool, never paying more than 3% above the Chainlink price, and that ETH funds the agents' gas top-ups. First refuel: [swap](https://sepolia.basescan.org/tx/0xb80efb9b0f1961cc05746412ee2cd4124888b295cb3bfec6ff9331651f724bb7). Code: [`treasury-refuel.mjs`](script/treasury-refuel.mjs).
 
 ## Steward: review before settle (Bloxchain time-lock)
 
