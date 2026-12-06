@@ -66,9 +66,9 @@ export function poolGapBps({ saleSqrtPriceX96, alternativeSqrtPriceX96 }) {
 }
 
 // Sale-pool sqrtPriceX96 that leaves a gap of targetGapBps below the alternative pool, rounded up so the re-pegged
-// gap is never above the target.
+// gap is never above the target. A negative target puts the sale pool above the alternative pool.
 export function sqrtForGap({ alternativeSqrtPriceX96, targetGapBps }) {
-  if (targetGapBps < 0n || targetGapBps >= 10_000n) throw new Error("Target gap must be in [0, 10000) bps");
+  if (targetGapBps <= -10_000n || targetGapBps >= 10_000n) throw new Error("Target gap must be in (-10000, 10000) bps");
   const squared = alternativeSqrtPriceX96 * alternativeSqrtPriceX96 * (10_000n - targetGapBps);
   const root = isqrt(squared / 10_000n);
   return root * root * 10_000n < squared ? root + 1n : root;

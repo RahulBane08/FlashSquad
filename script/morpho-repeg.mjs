@@ -2,6 +2,7 @@
 // sale pool, so collateral there drifts cheaper than in the alternative pool round after round. Above --cap-bps the
 // script buys collateral in the sale pool until the gap is --target-gap-bps: a gap remains, so the Sniper's arbitrage
 // leg still has an edge to find. The swap's price limit is the target itself, so it stops there and never overshoots.
+// A negative target (the demo cycle's liquidation-only rounds) lifts the sale pool above the alternative pool.
 // Dry run by default; --send writes. Exit code 1 when a re-peg ran but did not reach the target.
 // Usage: node script/morpho-repeg.mjs [--cap-bps=3000] [--target-gap-bps=1000] [--send]
 import assert from "node:assert/strict";
@@ -17,7 +18,7 @@ const arg = (name, fallback) => process.argv.find((a) => a.startsWith(`--${name}
 const send = process.argv.includes("--send");
 const capBps = BigInt(arg("cap-bps", "3000"));
 const targetGapBps = BigInt(arg("target-gap-bps", "1000"));
-assert.ok(targetGapBps >= 0n && targetGapBps < capBps && capBps < 10_000n, "Need 0 <= --target-gap-bps < --cap-bps < 10000");
+assert.ok(targetGapBps > -10_000n && targetGapBps < capBps && capBps < 10_000n, "Need -10000 < --target-gap-bps < --cap-bps < 10000");
 const home = process.env.HOME;
 const keyFile = process.env.FLASHSQUAD_TEST_KEY_FILE ?? `${home}/.flashsquad/sepolia-keys.json`;
 const stateFile = process.env.FLASHSQUAD_REPEG_STATE ?? `${home}/.flashsquad/aave-repeg-state.json`;

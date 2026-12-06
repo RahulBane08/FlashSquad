@@ -2,9 +2,9 @@
 // Liquidate log for that borrower appears, waits a random 2-5 minutes, re-pegs the sale pool if its gap to the
 // alternative pool passed the cap, then opens the next round. Low ETH on the owner or the executor pauses the cycle; it
 // never sends with too little gas money. Each step is a child process that reads its state from chain, so a restart
-// resumes.
+// resumes. Every 3rd round (--liquidation-only-every) is a liquidation-only round: see repegPlan.
 // Usage: node script/demo-cycle.mjs [--cycles=N] [--cap-bps=3000] [--target-gap-bps=1000] [--min-eth=0.0005]
-//   [--min-delay=120] [--max-delay=300] [--poll=60] [--pause=600]
+//   [--min-delay=120] [--max-delay=300] [--poll=60] [--pause=600] [--liquidation-only-every=3] [--liquidation-only-bps=200]
 // Output: one JSON line per event on stdout.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { createPublicClient, formatEther, http, parseEther, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
-import { cycleDecision, liquidateTopic, newLiquidations, repegCap } from "./demo-cycle-policy.mjs";
+import { cycleDecision, liquidateTopic, newLiquidations, repegPlan } from "./demo-cycle-policy.mjs";
 
 const arg = (name, fallback) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split("=")[1] ?? fallback;
 const integer = (name, fallback) => {
@@ -24,12 +24,14 @@ const integer = (name, fallback) => {
 const cycles = Number(integer("cycles", "0")); // 0 = run until stopped
 const capBps = integer("cap-bps", "3000");
 const targetGapBps = integer("target-gap-bps", "1000");
+const liquidationOnlyEvery = integer("liquidation-only-every", "3"); // 0 = never
+const liquidationOnlyBps = integer("liquidation-only-bps", "200");
 const minEthText = arg("min-eth", "0.0005");
 if (!/^\d+(\.\d+)?$/.test(minEthText)) throw new Error("--min-eth must be a non-negative decimal");
 const minEth = parseEther(minEthText);
 const [minDelay, maxDelay, poll, pause] = ["min-delay", "max-delay", "poll", "pause"]
   .map((name, index) => Number(integer(name, ["120", "300", "60", "600"][index])) * 1_000);
-if (!(targetGapBps < capBps && capBps < 10_000n && maxDelay >= minDelay && poll > 0 && pause > 0)) {
+if (!(targetGapBps < capBps && capBps < 10_000n && liquidationOnlyBps < 10_000n && maxDelay >= minDelay && poll > 0 && pause > 0)) {
   throw new Error("Need --target-gap-bps < --cap-bps < 10000, --max-delay >= --min-delay, and positive --poll and --pause");
 }
 
@@ -105,6 +107,7 @@ let settled = 0;
 let watchFrom = null; // first block to search for this borrower's liquidations; set when a round is sent
 let justLiquidated = false;
 let repegUnfinished = false;
+let roundsSent = 0n; // rounds whose drop this process sent; picks the liquidation-only rounds
 const seen = new Set();
 log({ event: "START", cycles: cycles || "unbounded", capBps: String(capBps), targetGapBps: String(targetGapBps), minEth: formatEther(minEth) });
 while (!stopping && (cycles === 0 || settled < cycles)) {
@@ -151,8 +154,8 @@ while (!stopping && (cycles === 0 || settled < cycles)) {
       if (stopping) break;
       justLiquidated = false;
     }
-    const cap = repegCap({ capBps, targetGapBps, unfinished: repegUnfinished });
-    const repeg = await run("./morpho-repeg.mjs", [`--cap-bps=${cap}`, `--target-gap-bps=${targetGapBps}`, "--send"]);
+    const plan = repegPlan({ round: roundsSent, every: liquidationOnlyEvery, liquidationOnlyBps, capBps, targetGapBps, unfinished: repegUnfinished });
+    const repeg = await run("./morpho-repeg.mjs", [`--cap-bps=${plan.capBps}`, `--target-gap-bps=${plan.targetGapBps}`, "--send"]);
     if (stopping) break;
     if (repeg.code !== 0) {
       // A re-peg that started and stopped short is finished on the next call, down to the target.
@@ -162,7 +165,7 @@ while (!stopping && (cycles === 0 || settled < cycles)) {
       continue;
     }
     repegUnfinished = false;
-    if (repeg.result?.action === "repeg") log({ event: "REPEGGED", gapBps: repeg.result.gapBps, gapAfterBps: repeg.result.gapAfterBps, hash: repeg.result.hash });
+    if (repeg.result?.action === "repeg") log({ event: "REPEGGED", liquidationOnly: plan.liquidationOnly, gapBps: repeg.result.gapBps, gapAfterBps: repeg.result.gapAfterBps, hash: repeg.result.hash });
     // The re-peg and the delay both happen after the first balance check: check again right before sending.
     const recheck = cycleDecision({ phase, balances: await balancesNow(), minEth });
     if (recheck.action === "pause") {
@@ -180,7 +183,8 @@ while (!stopping && (cycles === 0 || settled < cycles)) {
       await pausable(pause);
       continue;
     }
-    log({ event: "ROUND_SENT", sent: sent.result.sent, phase: sent.result.phase, borrowed: sent.result.borrowed, oraclePrice: sent.result.oraclePrice });
+    roundsSent++;
+    log({ event: "ROUND_SENT", liquidationOnly: plan.liquidationOnly, sent: sent.result.sent, phase: sent.result.phase, borrowed: sent.result.borrowed, oraclePrice: sent.result.oraclePrice });
   } catch (error) {
     // An RPC failure in the parent (balances, logs, block number) is retried after the pause; it never ends the loop.
     log({ event: "CYCLE_READ_FAILED", error: error?.name ?? "Error" });

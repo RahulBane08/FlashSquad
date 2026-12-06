@@ -34,3 +34,16 @@ export function newLiquidations({ logs, marketId, borrower, seen }) {
 export function repegCap({ capBps, targetGapBps, unfinished }) {
   return unfinished ? targetGapBps + 1n : capBps;
 }
+
+// Every `every`-th round, the first after a start included, lifts the sale pool liquidationOnlyBps ABOVE the alternative
+// pool before the round opens. The liquidation's own collateral sale then brings the two pools back to about parity, so
+// no arbitrage leg pays and the squad settles the liquidation alone. Measured on a Base Sepolia fork with the worker's own
+// selection: at parity the arbitrage leg still adds ~1.15 USDC (combined); with the sale pool 150 bps or more above, the
+// worker picks LIQUIDATION_ALONE. Other rounds keep the usual cap and target, so the arbitrage leg still has an edge.
+export function repegPlan({ round, every, liquidationOnlyBps, capBps, targetGapBps, unfinished }) {
+  if (every > 0n && round % every === 0n) {
+    const target = -liquidationOnlyBps;
+    return { liquidationOnly: true, capBps: target + 1n, targetGapBps: target };
+  }
+  return { liquidationOnly: false, capBps: repegCap({ capBps, targetGapBps, unfinished }), targetGapBps };
+}

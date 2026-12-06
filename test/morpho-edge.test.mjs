@@ -98,7 +98,8 @@ test("the pool gap is measured below the alternative pool, and the re-peg target
   assert.equal(poolGapBps({ saleSqrtPriceX96: 4n * Q96, alternativeSqrtPriceX96: 5n * Q96 }), 3_600n);
   // Sale above the alternative: a negative gap, which never triggers a re-peg.
   assert.equal(poolGapBps({ saleSqrtPriceX96: 11n * Q96, alternativeSqrtPriceX96: 10n * Q96 }), -2_100n);
-  for (const targetGapBps of [0n, 1_000n, 2_999n]) {
+  // Negative targets lift the sale pool above the alternative (the demo cycle's liquidation-only rounds).
+  for (const targetGapBps of [-200n, -1n, 0n, 1_000n, 2_999n]) {
     const target = sqrtForGap({ alternativeSqrtPriceX96: Q96, targetGapBps });
     const gap = poolGapBps({ saleSqrtPriceX96: target, alternativeSqrtPriceX96: Q96 });
     assert.ok(gap <= targetGapBps, `gap ${gap} above target ${targetGapBps}`);
@@ -107,4 +108,5 @@ test("the pool gap is measured below the alternative pool, and the re-peg target
     assert.ok(poolGapBps({ saleSqrtPriceX96: target - (1n << 40n), alternativeSqrtPriceX96: Q96 }) >= gap);
   }
   assert.throws(() => sqrtForGap({ alternativeSqrtPriceX96: Q96, targetGapBps: 10_000n }), /Target gap/);
+  assert.throws(() => sqrtForGap({ alternativeSqrtPriceX96: Q96, targetGapBps: -10_000n }), /Target gap/);
 });

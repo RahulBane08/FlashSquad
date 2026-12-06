@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cycleDecision, liquidateTopic, newLiquidations, repegCap } from "../script/demo-cycle-policy.mjs";
+import { cycleDecision, liquidateTopic, newLiquidations, repegCap, repegPlan } from "../script/demo-cycle-policy.mjs";
 
 const minEth = 500_000_000_000_000n; // 0.0005 ETH
 const funded = { owner: 10n ** 16n, executor: 10n ** 16n };
@@ -40,4 +40,18 @@ test("an unfinished re-peg keeps re-pegging down to the target, not just under t
   assert.equal(repegCap({ capBps: 3_000n, targetGapBps: 1_000n, unfinished: false }), 3_000n);
   // A partial re-peg left 1523 bps: under the 3000 cap, but the next call still re-pegs because 1523 > 1001.
   assert.equal(repegCap({ capBps: 3_000n, targetGapBps: 1_000n, unfinished: true }), 1_001n);
+});
+
+test("every 3rd round, the first included, lifts the sale pool 200 bps above the alternative; the others keep cap and target", () => {
+  const base = { every: 3n, liquidationOnlyBps: 200n, capBps: 3_000n, targetGapBps: 1_000n, unfinished: false };
+  const plans = [0n, 1n, 2n, 3n, 4n, 5n, 6n].map((round) => repegPlan({ ...base, round }));
+  assert.deepEqual(plans.map((plan) => plan.liquidationOnly), [true, false, false, true, false, false, true]);
+  // Liquidation-only: re-peg from any gap above -199 bps up to -200 bps (sale pool above the alternative).
+  assert.deepEqual(plans[0], { liquidationOnly: true, capBps: -199n, targetGapBps: -200n });
+  assert.deepEqual(plans[1], { liquidationOnly: false, capBps: 3_000n, targetGapBps: 1_000n });
+  // An unfinished usual re-peg still finishes down to its target; a liquidation-only round ignores that flag.
+  assert.deepEqual(repegPlan({ ...base, round: 1n, unfinished: true }), { liquidationOnly: false, capBps: 1_001n, targetGapBps: 1_000n });
+  assert.deepEqual(repegPlan({ ...base, round: 3n, unfinished: true }), plans[0]);
+  // every = 0 turns liquidation-only rounds off.
+  assert.equal(repegPlan({ ...base, every: 0n, round: 0n }).liquidationOnly, false);
 });
